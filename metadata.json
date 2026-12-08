@@ -1,0 +1,6 @@
+{
+  "name": "SiteProspec",
+  "description": "Plataforma de prospecção comercial e geração de prévias de sites para clientes com temporizador e controle de acesso.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
