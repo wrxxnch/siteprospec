@@ -55,7 +55,7 @@ Use valores de texto em conteúdo e atributos HTML. Para telefone, use `href="te
 ## Criar e usar um template
 
 1. Abra **Templates** e escolha **Criar Template Personalizado**.
-2. O textarea já abre preenchido com o HTML de exemplo. Use **Copiar HTML** para copiá-lo, **Restaurar exemplo** para voltar à versão original ou edite o código. O preview usa os dados de BUDDIES COFFEE acima.
+2. O textarea já abre preenchido com o HTML de exemplo. Use **Copiar HTML** para copiá-lo, **Copiar api.md** para copiar esta referência, **Restaurar exemplo** para voltar à versão original ou edite o código. O preview usa os dados de BUDDIES COFFEE e três fotos ilustrativas.
 3. Salve o template e selecione-o para a empresa desejada.
 4. Analise o link do Google Maps. Preencha o Instagram manualmente se quiser usar `$instagram`.
 5. Gere ou exporte a página. O sistema substitui os tokens pelos dados do local.

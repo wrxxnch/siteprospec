@@ -81,7 +81,9 @@ export const CUSTOM_HTML_PREVIEW_DATA: CustomHtmlTemplateData = {
   latitude: 40.722209,
   longitude: -73.98217249999999,
   photos: [
-    'https://lh3.googleusercontent.com/grass-cs/AABkmLe3pkFd1rxHXdoxCY8l27FmT4vEacXrXRg7aZh0Icu8TJVN19OlUKqJqYDQu04dzCdOxhVagIUAI_dYb7-zDvXDcDDk5AYqvv0Q1jx20WahZDed7IhLonPYPHC1oCQgGdxynqM-w6dd6Vnr=w1000-h1000-c-n',
+    '/template-samples/coffee-barista.webp',
+    '/template-samples/coffee-interior.webp',
+    '/template-samples/coffee-espresso.webp',
   ],
 };
 

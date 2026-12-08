@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { Check, Copy, Eye, Palette, Plus, Trash2 } from 'lucide-react';
 import type { LayoutId, PaletteColors, SiteTemplate } from '../types/siteprospec';
+import apiMarkdown from '../../api.md?raw';
 import {
   CUSTOM_HTML_EXAMPLE,
   CUSTOM_HTML_PREVIEW_DATA,
@@ -90,6 +91,16 @@ export function TemplatesTab({
       setCopyMsg('HTML copiado. Você pode colar e adaptar o exemplo.');
     } catch {
       setCopyMsg('Selecione o código no campo e copie com Ctrl+C ou Cmd+C.');
+    }
+    window.setTimeout(() => setCopyMsg(null), 3500);
+  }
+
+  async function handleCopyApiMarkdown() {
+    try {
+      await navigator.clipboard.writeText(apiMarkdown);
+      setCopyMsg('Conteúdo de api.md copiado para a área de transferência.');
+    } catch {
+      setCopyMsg('Não foi possível acessar a área de transferência neste navegador.');
     }
     window.setTimeout(() => setCopyMsg(null), 3500);
   }
@@ -429,6 +440,14 @@ export function TemplatesTab({
               >
                 <Copy className="h-3.5 w-3.5" />
                 Copiar HTML
+              </button>
+              <button
+                type="button"
+                onClick={handleCopyApiMarkdown}
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                Copiar api.md
               </button>
             </div>
           </div>
