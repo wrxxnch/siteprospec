@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Check, Eye, Palette, Plus, Trash2 } from 'lucide-react';
+import { Check, Copy, Eye, Palette, Plus, Trash2 } from 'lucide-react';
 import type { LayoutId, PaletteColors, SiteTemplate } from '../types/siteprospec';
 import {
   CUSTOM_HTML_EXAMPLE,
@@ -60,8 +60,9 @@ export function TemplatesTab({
     tertiary: '#EFF6FF',
   });
   const [prompt, setPrompt] = useState('');
-  const [htmlTemplate, setHtmlTemplate] = useState('');
+  const [htmlTemplate, setHtmlTemplate] = useState(CUSTOM_HTML_EXAMPLE);
   const [formMsg, setFormMsg] = useState<string | null>(null);
+  const [copyMsg, setCopyMsg] = useState<string | null>(null);
 
   function handleCreate(e: FormEvent) {
     e.preventDefault();
@@ -78,9 +79,19 @@ export function TemplatesTab({
     setName('');
     setDescription('');
     setPrompt('');
-    setHtmlTemplate('');
+    setHtmlTemplate(CUSTOM_HTML_EXAMPLE);
     setFormMsg('Template personalizado criado e salvo localmente.');
     window.setTimeout(() => setFormMsg(null), 3000);
+  }
+
+  async function handleCopyHtml() {
+    try {
+      await navigator.clipboard.writeText(htmlTemplate || CUSTOM_HTML_EXAMPLE);
+      setCopyMsg('HTML copiado. Você pode colar e adaptar o exemplo.');
+    } catch {
+      setCopyMsg('Selecione o código no campo e copie com Ctrl+C ou Cmd+C.');
+    }
+    window.setTimeout(() => setCopyMsg(null), 3500);
   }
 
   return (
@@ -395,22 +406,37 @@ export function TemplatesTab({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                HTML da página (opcional)
+                HTML da página
               </h4>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Se preenchido, este HTML será usado na página exportada. Use os tokens
-                documentados em api.md.
+                O exemplo com placeholders já está no campo. Edite ou copie o HTML;
+                limpe o campo se quiser usar apenas o prompt.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setHtmlTemplate(CUSTOM_HTML_EXAMPLE)}
-              className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
-            >
-              <Eye className="h-3.5 w-3.5" />
-              Carregar exemplo
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setHtmlTemplate(CUSTOM_HTML_EXAMPLE)}
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                <Eye className="h-3.5 w-3.5" />
+                Restaurar exemplo
+              </button>
+              <button
+                type="button"
+                onClick={handleCopyHtml}
+                className="inline-flex items-center gap-2 rounded-lg border border-blue-300 dark:border-blue-800 px-3 py-2 text-xs font-semibold text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/40"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                Copiar HTML
+              </button>
+            </div>
           </div>
+          {copyMsg && (
+            <p role="status" aria-live="polite" className="text-xs text-emerald-700 dark:text-emerald-300">
+              {copyMsg}
+            </p>
+          )}
 
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
             <textarea
