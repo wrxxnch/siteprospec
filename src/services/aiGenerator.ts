@@ -30,8 +30,28 @@ async function postOpenRouter(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...payload, apiKey: cleanKey }),
     });
-    const data = (await proxyRes.json().catch(() => ({}))) as Record<string, unknown>;
-    return { ok: proxyRes.ok, status: proxyRes.status, data };
+    if (proxyRes.status !== 404) {
+      const data = (await proxyRes.json().catch(() => ({}))) as Record<string, unknown>;
+      return { ok: proxyRes.ok, status: proxyRes.status, data };
+    }
+
+    // Static hosts may not run the Express API route; use the provider directly
+    // only when the same-origin proxy is definitively missing.
+    const headers = new Headers({
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${cleanKey}`,
+      'X-OpenRouter-Title': 'SiteProspec AI',
+    });
+    if (typeof window !== 'undefined' && window.location.origin) {
+      headers.set('HTTP-Referer', window.location.origin);
+    }
+    const directRes = await fetch(`https://openrouter.ai/api/v1${endpoint}`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    const data = (await directRes.json().catch(() => ({}))) as Record<string, unknown>;
+    return { ok: directRes.ok, status: directRes.status, data };
   } catch {
     throw new Error(
       'Falha de conexão com a API OpenRouter. Verifique sua rede e tente novamente.'
