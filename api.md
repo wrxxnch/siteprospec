@@ -55,12 +55,37 @@ Use valores de texto em conteúdo e atributos HTML. Para telefone, use `href="te
 ## Criar e usar um template
 
 1. Abra **Templates** e escolha **Criar Template Personalizado**.
-2. O textarea já abre preenchido com o HTML de exemplo. Use **Copiar HTML** para copiá-lo, **Copiar api.md** para copiar esta referência, **Restaurar exemplo** para voltar à versão original ou edite o código. O preview usa os dados de BUDDIES COFFEE e três fotos ilustrativas.
-3. Salve o template e selecione-o para a empresa desejada.
-4. Analise o link do Google Maps. Preencha o Instagram manualmente se quiser usar `$instagram`.
-5. Gere ou exporte a página. O sistema substitui os tokens pelos dados do local.
+2. O campo abre com o primeiro exemplo compartilhado. Escolha outro em **Exemplos HTML compartilhados** e clique **Carregar no editor**.
+3. Use **Copiar HTML** para copiar o código. **Copiar api.md** copia esta referência. **Restaurar exemplo** carrega o primeiro exemplo compartilhado.
+4. O preview usa dados de BUDDIES COFFEE e três fotos ilustrativas.
+5. Salve o template e selecione-o para a empresa desejada.
+6. Analise o link do Google Maps. Preencha o Instagram manualmente se quiser usar `$instagram`.
+7. Gere ou exporte a página. O sistema substitui os tokens pelos dados do local.
 
 O arquivo [`template-exemplo.html`](./template-exemplo.html) é uma página completa de cafeteria com estes placeholders. Você pode colá-lo no editor ou usá-lo como referência para pedir uma variação a uma IA.
+
+## Painel administrativo de exemplos HTML
+
+Todos os usuários podem carregar exemplos da biblioteca compartilhada. Administradores autenticados veem o **Painel de exemplos HTML**. Nele podem criar, editar, pré-visualizar e remover exemplos.
+
+As mudanças ficam no servidor e aparecem para os usuários quando reabrem a aplicação. Se a biblioteca ainda estiver vazia, o exemplo padrão continua disponível.
+
+`GET /api/html-examples` permite leitura pública. Para salvar, use `PUT /api/admin/html-examples` com um Firebase ID token no cabeçalho `Authorization: Bearer ...`. O servidor confirma o papel de administrador e valida os limites antes de salvar.
+
+O corpo da requisição contém a lista de exemplos:
+
+```json
+{
+  "examples": [
+    {
+      "id": "exemplo-1",
+      "name": "Cafeteria",
+      "description": "Página para cafés",
+      "html": "<!doctype html>..."
+    }
+  ]
+}
+```
 
 ## Prompt para gerar outro template com IA
 

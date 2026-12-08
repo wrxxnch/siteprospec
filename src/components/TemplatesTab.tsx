@@ -1,6 +1,11 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Check, Copy, Eye, Palette, Plus, Trash2 } from 'lucide-react';
-import type { LayoutId, PaletteColors, SiteTemplate } from '../types/siteprospec';
+import type {
+  HtmlTemplateExample,
+  LayoutId,
+  PaletteColors,
+  SiteTemplate,
+} from '../types/siteprospec';
 import apiMarkdown from '../../api.md?raw';
 import {
   CUSTOM_HTML_EXAMPLE,
@@ -10,6 +15,11 @@ import {
 
 interface TemplatesTabProps {
   templates: SiteTemplate[];
+  htmlExamples: HtmlTemplateExample[];
+  htmlExamplesLoading: boolean;
+  htmlExamplesError: string | null;
+  isAdmin: boolean;
+  onSaveHtmlExamples: (examples: HtmlTemplateExample[]) => Promise<HtmlTemplateExample[]>;
   selectedTemplateId: string;
   selectedLayout: LayoutId;
   colors: PaletteColors;
@@ -19,6 +29,13 @@ interface TemplatesTabProps {
   onCreateCustomTemplate: (template: Omit<SiteTemplate, 'id' | 'isCustom' | 'createdAt'>) => void;
   onDeleteCustomTemplate: (id: string) => void;
 }
+
+const BUILTIN_HTML_EXAMPLE: HtmlTemplateExample = {
+  id: 'example-buddies-coffee',
+  name: 'Cafeteria — BUDDIES COFFEE',
+  description: 'Exemplo inicial com placeholders e galeria de fotos.',
+  html: CUSTOM_HTML_EXAMPLE,
+};
 
 export const LAYOUT_OPTIONS: Array<{
   id: LayoutId;
@@ -43,6 +60,11 @@ export const LAYOUT_OPTIONS: Array<{
 
 export function TemplatesTab({
   templates,
+  htmlExamples,
+  htmlExamplesLoading,
+  htmlExamplesError,
+  isAdmin,
+  onSaveHtmlExamples,
   selectedTemplateId,
   selectedLayout,
   colors,
@@ -62,8 +84,156 @@ export function TemplatesTab({
   });
   const [prompt, setPrompt] = useState('');
   const [htmlTemplate, setHtmlTemplate] = useState(CUSTOM_HTML_EXAMPLE);
+  const [htmlTemplateDirty, setHtmlTemplateDirty] = useState(false);
   const [formMsg, setFormMsg] = useState<string | null>(null);
   const [copyMsg, setCopyMsg] = useState<string | null>(null);
+  const [loadExampleId, setLoadExampleId] = useState(BUILTIN_HTML_EXAMPLE.id);
+  const [managedExampleId, setManagedExampleId] = useState(BUILTIN_HTML_EXAMPLE.id);
+  const [managedExampleName, setManagedExampleName] = useState(BUILTIN_HTML_EXAMPLE.name);
+  const [managedExampleDescription, setManagedExampleDescription] = useState(
+    BUILTIN_HTML_EXAMPLE.description
+  );
+  const [managedExampleHtml, setManagedExampleHtml] = useState(CUSTOM_HTML_EXAMPLE);
+  const [managedExampleIsNew, setManagedExampleIsNew] = useState(false);
+  const [managedExampleDirty, setManagedExampleDirty] = useState(false);
+  const [managedExampleSaving, setManagedExampleSaving] = useState(false);
+  const [managedExampleStatus, setManagedExampleStatus] = useState<string | null>(null);
+
+  const availableHtmlExamples = useMemo(
+    () => (htmlExamples.length ? htmlExamples : [BUILTIN_HTML_EXAMPLE]),
+    [htmlExamples]
+  );
+
+  useEffect(() => {
+    if (!availableHtmlExamples.some((example) => example.id === loadExampleId)) {
+      setLoadExampleId(availableHtmlExamples[0]?.id || BUILTIN_HTML_EXAMPLE.id);
+    }
+  }, [availableHtmlExamples, loadExampleId]);
+
+  useEffect(() => {
+    if (!htmlTemplateDirty) {
+      setHtmlTemplate(availableHtmlExamples[0]?.html || CUSTOM_HTML_EXAMPLE);
+    }
+  }, [availableHtmlExamples, htmlTemplateDirty]);
+
+  useEffect(() => {
+    if (managedExampleDirty || managedExampleIsNew) return;
+    const selected =
+      availableHtmlExamples.find((example) => example.id === managedExampleId) ||
+      availableHtmlExamples[0];
+    if (!selected) return;
+    setManagedExampleId(selected.id);
+    setManagedExampleName(selected.name);
+    setManagedExampleDescription(selected.description);
+    setManagedExampleHtml(selected.html);
+  }, [
+    availableHtmlExamples,
+    managedExampleDirty,
+    managedExampleId,
+    managedExampleIsNew,
+  ]);
+
+  function handleSelectManagedExample(id: string) {
+    const selected = availableHtmlExamples.find((example) => example.id === id);
+    if (!selected) return;
+    setManagedExampleId(selected.id);
+    setManagedExampleName(selected.name);
+    setManagedExampleDescription(selected.description);
+    setManagedExampleHtml(selected.html);
+    setManagedExampleIsNew(false);
+    setManagedExampleDirty(false);
+    setManagedExampleStatus(null);
+  }
+
+  function handleStartNewHtmlExample() {
+    setManagedExampleId('');
+    setManagedExampleName('');
+    setManagedExampleDescription('');
+    setManagedExampleHtml('');
+    setManagedExampleIsNew(true);
+    setManagedExampleDirty(false);
+    setManagedExampleStatus(null);
+  }
+
+  async function handleSaveManagedHtmlExample() {
+    if (!managedExampleName.trim() || !managedExampleHtml.trim()) {
+      setManagedExampleStatus('Informe o nome e o HTML do exemplo antes de salvar.');
+      return;
+    }
+    const id = managedExampleIsNew
+      ? `html-example-${Date.now()}`
+      : managedExampleId;
+    if (!id) {
+      setManagedExampleStatus('Selecione um exemplo ou crie um novo.');
+      return;
+    }
+    const currentExamples = htmlExamples.length ? htmlExamples : [BUILTIN_HTML_EXAMPLE];
+    const draft: HtmlTemplateExample = {
+      id,
+      name: managedExampleName.trim(),
+      description: managedExampleDescription.trim(),
+      html: managedExampleHtml,
+    };
+    const nextExamples = managedExampleIsNew
+      ? [...currentExamples, draft]
+      : currentExamples.map((example) => (example.id === id ? draft : example));
+
+    setManagedExampleSaving(true);
+    setManagedExampleStatus(null);
+    try {
+      const savedExamples = await onSaveHtmlExamples(nextExamples);
+      const saved = savedExamples.find((example) => example.id === id) || draft;
+      setManagedExampleId(saved.id);
+      setManagedExampleName(saved.name);
+      setManagedExampleDescription(saved.description);
+      setManagedExampleHtml(saved.html);
+      setManagedExampleIsNew(false);
+      setManagedExampleDirty(false);
+      setManagedExampleStatus('Exemplo salvo e publicado na biblioteca do site.');
+    } catch (err) {
+      setManagedExampleStatus(
+        err instanceof Error ? err.message : 'Não foi possível salvar o exemplo HTML.'
+      );
+    } finally {
+      setManagedExampleSaving(false);
+    }
+  }
+
+  async function handleDeleteManagedHtmlExample() {
+    if (managedExampleIsNew || availableHtmlExamples.length <= 1) return;
+    if (!window.confirm(`Remover o exemplo “${managedExampleName}” da biblioteca do site?`)) {
+      return;
+    }
+    const nextExamples = availableHtmlExamples.filter(
+      (example) => example.id !== managedExampleId
+    );
+    setManagedExampleSaving(true);
+    setManagedExampleStatus(null);
+    try {
+      const savedExamples = await onSaveHtmlExamples(nextExamples);
+      const next = savedExamples[0] || BUILTIN_HTML_EXAMPLE;
+      setManagedExampleId(next.id);
+      setManagedExampleName(next.name);
+      setManagedExampleDescription(next.description);
+      setManagedExampleHtml(next.html);
+      setManagedExampleIsNew(false);
+      setManagedExampleDirty(false);
+      setManagedExampleStatus('Exemplo removido da biblioteca do site.');
+    } catch (err) {
+      setManagedExampleStatus(
+        err instanceof Error ? err.message : 'Não foi possível remover o exemplo.'
+      );
+    } finally {
+      setManagedExampleSaving(false);
+    }
+  }
+
+  function handleLoadSharedHtmlExample() {
+    const selected = availableHtmlExamples.find((example) => example.id === loadExampleId);
+    if (!selected) return;
+    setHtmlTemplate(selected.html);
+    setHtmlTemplateDirty(true);
+  }
 
   function handleCreate(e: FormEvent) {
     e.preventDefault();
@@ -80,7 +250,8 @@ export function TemplatesTab({
     setName('');
     setDescription('');
     setPrompt('');
-    setHtmlTemplate(CUSTOM_HTML_EXAMPLE);
+    setHtmlTemplate(availableHtmlExamples[0]?.html || CUSTOM_HTML_EXAMPLE);
+    setHtmlTemplateDirty(false);
     setFormMsg('Template personalizado criado e salvo localmente.');
     window.setTimeout(() => setFormMsg(null), 3000);
   }
@@ -302,6 +473,140 @@ export function TemplatesTab({
         </div>
       </section>
 
+      {isAdmin && (
+        <section className="bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-900 rounded-xl p-6 space-y-4">
+          <div>
+            <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+              Painel de exemplos HTML
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              Gerencie a biblioteca compartilhada. As alterações ficam disponíveis para
+              todos os usuários do site.
+            </p>
+          </div>
+
+          {htmlExamplesError && (
+            <p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+              Não foi possível carregar a biblioteca salva: {htmlExamplesError}
+            </p>
+          )}
+          {htmlExamplesLoading && (
+            <p className="text-xs text-slate-500 dark:text-slate-400">Carregando exemplos salvos…</p>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={managedExampleIsNew ? '__new' : managedExampleId}
+              onChange={(event) => handleSelectManagedExample(event.target.value)}
+              aria-label="Exemplo HTML para editar"
+              className="min-w-60 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            >
+              {managedExampleIsNew && <option value="__new">Novo exemplo não salvo</option>}
+              {availableHtmlExamples.map((example) => (
+                <option key={example.id} value={example.id}>
+                  {example.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={handleStartNewHtmlExample}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              Novo exemplo
+            </button>
+            <button
+              type="button"
+              onClick={handleDeleteManagedHtmlExample}
+              disabled={managedExampleSaving || managedExampleIsNew || availableHtmlExamples.length <= 1}
+              className="rounded-lg border border-red-200 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-red-900 dark:text-red-300 dark:hover:bg-red-950/40"
+            >
+              Remover exemplo
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Nome do exemplo *
+              </label>
+              <input
+                value={managedExampleName}
+                maxLength={100}
+                onChange={(event) => {
+                  setManagedExampleName(event.target.value);
+                  setManagedExampleDirty(true);
+                }}
+                placeholder="Ex.: Landing page para cafeterias"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Descrição
+              </label>
+              <input
+                value={managedExampleDescription}
+                maxLength={300}
+                onChange={(event) => {
+                  setManagedExampleDescription(event.target.value);
+                  setManagedExampleDirty(true);
+                }}
+                placeholder="Resumo do exemplo"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
+            </div>
+            <div className="md:col-span-2">
+              <label className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Código HTML *
+              </label>
+              <textarea
+                value={managedExampleHtml}
+                rows={16}
+                spellCheck={false}
+                onChange={(event) => {
+                  setManagedExampleHtml(event.target.value);
+                  setManagedExampleDirty(true);
+                }}
+                aria-label="HTML do exemplo global"
+                className="w-full resize-y rounded-lg border border-slate-300 bg-slate-950 p-3 font-mono text-xs leading-relaxed text-emerald-100 focus:outline-none focus:border-blue-600"
+              />
+            </div>
+            <div className="md:col-span-2 min-w-0 overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700">
+              <div className="border-b border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 dark:border-slate-800 dark:text-slate-300">
+                Prévia do exemplo
+              </div>
+              {managedExampleHtml.trim() ? (
+                <iframe
+                  title="Prévia do exemplo HTML administrativo"
+                  sandbox=""
+                  srcDoc={renderCustomHtmlTemplate(managedExampleHtml, CUSTOM_HTML_PREVIEW_DATA)}
+                  className="h-[360px] w-full bg-white"
+                />
+              ) : (
+                <div className="flex h-36 items-center justify-center text-xs text-slate-500">
+                  Digite HTML para visualizar o exemplo.
+                </div>
+              )}
+            </div>
+          </div>
+
+          {managedExampleStatus && (
+            <p role="status" aria-live="polite" className="text-xs text-slate-600 dark:text-slate-300">
+              {managedExampleStatus}
+            </p>
+          )}
+          <button
+            type="button"
+            onClick={handleSaveManagedHtmlExample}
+            disabled={managedExampleSaving}
+            className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:cursor-wait disabled:opacity-60"
+          >
+            {managedExampleSaving ? 'Salvando…' : managedExampleIsNew ? 'Publicar exemplo no site' : 'Salvar alterações no site'}
+          </button>
+        </section>
+      )}
+
       {/* Create Custom Template */}
       <form
         onSubmit={handleCreate}
@@ -427,7 +732,10 @@ export function TemplatesTab({
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                onClick={() => setHtmlTemplate(CUSTOM_HTML_EXAMPLE)}
+                onClick={() => {
+                  setHtmlTemplate(availableHtmlExamples[0]?.html || CUSTOM_HTML_EXAMPLE);
+                  setHtmlTemplateDirty(true);
+                }}
                 className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
               >
                 <Eye className="h-3.5 w-3.5" />
@@ -457,10 +765,42 @@ export function TemplatesTab({
             </p>
           )}
 
+          <div className="flex flex-wrap items-end gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-800/40">
+            <label className="min-w-60 flex-1 text-xs font-medium text-slate-700 dark:text-slate-300">
+              Exemplos HTML compartilhados
+              <select
+                value={loadExampleId}
+                onChange={(event) => setLoadExampleId(event.target.value)}
+                className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              >
+                {availableHtmlExamples.map((example) => (
+                  <option key={example.id} value={example.id}>
+                    {example.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              onClick={handleLoadSharedHtmlExample}
+              className="rounded-lg bg-slate-800 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-700 dark:bg-slate-700 dark:hover:bg-slate-600"
+            >
+              Carregar no editor
+            </button>
+            {htmlExamplesError && (
+              <p className="w-full text-[11px] text-amber-700 dark:text-amber-300">
+                A biblioteca remota está indisponível; exibindo o exemplo padrão local.
+              </p>
+            )}
+          </div>
+
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
             <textarea
               value={htmlTemplate}
-              onChange={(event) => setHtmlTemplate(event.target.value)}
+              onChange={(event) => {
+                setHtmlTemplate(event.target.value);
+                setHtmlTemplateDirty(true);
+              }}
               rows={18}
               spellCheck={false}
               aria-label="HTML personalizado do template"

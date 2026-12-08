@@ -9,6 +9,8 @@ import {
 import { auth, googleProvider, normalizeEmail } from './lib/firebase';
 import {
   loadProspectsAndHistory,
+  listHtmlTemplateExamples,
+  saveHtmlTemplateExamples,
   verifyUserAccess,
 } from './lib/firestoreStore';
 import {
@@ -28,6 +30,7 @@ import type {
 } from './types';
 import type {
   ApiConfigState,
+  HtmlTemplateExample,
   LayoutId,
   PaletteColors,
   SiteTemplate,
@@ -76,6 +79,34 @@ function SiteProspecApp() {
   const [customTemplates, setCustomTemplates] = useState<SiteTemplate[]>(() =>
     loadCustomTemplates()
   );
+  const [htmlExamples, setHtmlExamples] = useState<HtmlTemplateExample[]>([]);
+  const [htmlExamplesLoading, setHtmlExamplesLoading] = useState(true);
+  const [htmlExamplesError, setHtmlExamplesError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    listHtmlTemplateExamples()
+      .then((examples) => {
+        if (active) {
+          setHtmlExamples(examples);
+          setHtmlExamplesError(null);
+        }
+      })
+      .catch((err: unknown) => {
+        if (active) {
+          setHtmlExamplesError(
+            err instanceof Error ? err.message : 'Não foi possível carregar os exemplos HTML.'
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setHtmlExamplesLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const allTemplates = useMemo(
     () => [...DEFAULT_TEMPLATES, ...customTemplates],
     [customTemplates]
@@ -242,6 +273,16 @@ function SiteProspecApp() {
     }
   }
 
+  async function handleSaveHtmlExamples(examples: HtmlTemplateExample[]) {
+    if (!session) {
+      throw new Error('Entre com uma conta de administrador para salvar exemplos do site.');
+    }
+    const saved = await saveHtmlTemplateExamples(session.idToken, examples);
+    setHtmlExamples(saved);
+    setHtmlExamplesError(null);
+    return saved;
+  }
+
   function openApiModalFor(section: 'maps' | 'ai', message: string) {
     setApiModalFocus(section);
     setApiModalNotice(message);
@@ -386,6 +427,11 @@ function SiteProspecApp() {
         ) : (
           <TemplatesTab
             templates={allTemplates}
+            htmlExamples={htmlExamples}
+            htmlExamplesLoading={htmlExamplesLoading}
+            htmlExamplesError={htmlExamplesError}
+            isAdmin={session?.role === 'root_admin' || session?.role === 'admin'}
+            onSaveHtmlExamples={handleSaveHtmlExamples}
             selectedTemplateId={selectedTemplateId}
             selectedLayout={selectedLayout}
             colors={colors}

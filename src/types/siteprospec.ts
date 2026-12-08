@@ -35,6 +35,14 @@ export interface SiteTemplate {
   createdAt?: number;
 }
 
+export interface HtmlTemplateExample {
+  id: string;
+  name: string;
+  description: string;
+  html: string;
+  updatedAt?: number;
+}
+
 export interface MapsReviewItem {
   author: string;
   rating?: number;

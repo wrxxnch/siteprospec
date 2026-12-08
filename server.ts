@@ -12,6 +12,7 @@ import type {
   ProspectPreview,
   UserRole,
 } from './src/types.ts';
+import type { HtmlTemplateExample } from './src/types/siteprospec.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -29,6 +30,7 @@ interface StoreData {
   allowedUsers: AllowedUser[];
   prospects: ProspectPreview[];
   history: ProspectHistoryEvent[];
+  htmlExamples: HtmlTemplateExample[];
 }
 
 function normalizeEmail(email: string | undefined | null): string {
@@ -52,6 +54,7 @@ function ensureStore(): StoreData {
       allowedUsers: [],
       prospects: [],
       history: [],
+      htmlExamples: [],
     };
     fs.writeFileSync(STORE_PATH, JSON.stringify(initial, null, 2), 'utf8');
     return initial;
@@ -63,9 +66,10 @@ function ensureStore(): StoreData {
       allowedUsers: Array.isArray(parsed.allowedUsers) ? parsed.allowedUsers : [],
       prospects: Array.isArray(parsed.prospects) ? parsed.prospects : [],
       history: Array.isArray(parsed.history) ? parsed.history : [],
+      htmlExamples: Array.isArray(parsed.htmlExamples) ? parsed.htmlExamples : [],
     };
   } catch {
-    return { allowedUsers: [], prospects: [], history: [] };
+    return { allowedUsers: [], prospects: [], history: [], htmlExamples: [] };
   }
 }
 
@@ -426,6 +430,67 @@ async function startServer(): Promise<void> {
       res.json({
         allowedUsers: [...store.allowedUsers].sort((a, b) => b.addedAt - a.addedAt),
       });
+    }
+  );
+
+  app.get('/api/html-examples', (_req: Request, res: Response) => {
+    res.json({ examples: store.htmlExamples });
+  });
+
+  app.put(
+    '/api/admin/html-examples',
+    requireAuthToken,
+    requireAdmin,
+    (req: AuthedRequest, res: Response) => {
+      const incoming = req.body?.examples;
+      if (!Array.isArray(incoming) || incoming.length > 20) {
+        res.status(400).json({ error: 'Envie até 20 exemplos HTML em uma lista válida.' });
+        return;
+      }
+
+      const examples: HtmlTemplateExample[] = [];
+      const ids = new Set<string>();
+      let totalHtmlLength = 0;
+
+      for (const item of incoming) {
+        const id = typeof item?.id === 'string' ? item.id.trim() : '';
+        const name = typeof item?.name === 'string' ? item.name.trim() : '';
+        const description =
+          typeof item?.description === 'string' ? item.description.trim() : '';
+        const html = typeof item?.html === 'string' ? item.html : '';
+
+        if (!/^[a-zA-Z0-9_-]{1,80}$/.test(id) || ids.has(id)) {
+          res.status(400).json({ error: 'Cada exemplo precisa de um identificador único válido.' });
+          return;
+        }
+        if (!name || name.length > 100 || description.length > 300) {
+          res.status(400).json({ error: 'Confira o nome e a descrição dos exemplos.' });
+          return;
+        }
+        if (!html.trim() || html.length > 100_000) {
+          res.status(400).json({ error: 'O HTML precisa estar preenchido e ter no máximo 100 KB.' });
+          return;
+        }
+
+        totalHtmlLength += html.length;
+        if (totalHtmlLength > 1_500_000) {
+          res.status(400).json({ error: 'O tamanho total da biblioteca HTML excede o limite.' });
+          return;
+        }
+
+        ids.add(id);
+        examples.push({
+          id,
+          name,
+          description,
+          html,
+          updatedAt: Date.now(),
+        });
+      }
+
+      store.htmlExamples = examples;
+      saveStore();
+      res.json({ examples: store.htmlExamples });
     }
   );
 

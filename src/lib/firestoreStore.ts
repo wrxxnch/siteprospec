@@ -9,6 +9,7 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { db, isRootAdminEmail, normalizeEmail } from './firebase';
+import type { HtmlTemplateExample } from '../types/siteprospec';
 import type {
   AllowedUser,
   HistoryEventType,
@@ -46,6 +47,33 @@ async function apiFetch<T>(
     throw new Error((data as { error?: string }).error || `Erro HTTP ${res.status}`);
   }
   return data as T;
+}
+
+export async function listHtmlTemplateExamples(): Promise<HtmlTemplateExample[]> {
+  const response = await fetch('/api/html-examples');
+  const data = (await response.json().catch(() => ({}))) as {
+    examples?: HtmlTemplateExample[];
+    error?: string;
+  };
+  if (!response.ok) {
+    throw new Error(data.error || `Erro HTTP ${response.status}`);
+  }
+  return Array.isArray(data.examples) ? data.examples : [];
+}
+
+export async function saveHtmlTemplateExamples(
+  idToken: string,
+  examples: HtmlTemplateExample[]
+): Promise<HtmlTemplateExample[]> {
+  const response = await apiFetch<{ examples: HtmlTemplateExample[] }>(
+    '/api/admin/html-examples',
+    idToken,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ examples }),
+    }
+  );
+  return response.examples;
 }
 
 export async function verifyUserAccess(
