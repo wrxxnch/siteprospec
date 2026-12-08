@@ -91,6 +91,16 @@ function extractPlaceFromPayload(
     typeof rawPlace.phone === 'string' ? rawPlace.phone : undefined;
   const website =
     typeof rawPlace.website === 'string' ? rawPlace.website : undefined;
+  const country =
+    typeof rawPlace.country === 'string' ? rawPlace.country : undefined;
+  const coordinates =
+    rawPlace.gps_coordinates && typeof rawPlace.gps_coordinates === 'object'
+      ? (rawPlace.gps_coordinates as Record<string, unknown>)
+      : {};
+  const latitude =
+    typeof coordinates.latitude === 'number' ? coordinates.latitude : undefined;
+  const longitude =
+    typeof coordinates.longitude === 'number' ? coordinates.longitude : undefined;
 
   const rating =
     typeof rawPlace.rating === 'number' ? rawPlace.rating : undefined;
@@ -161,6 +171,9 @@ function extractPlaceFromPayload(
     address,
     phone,
     website,
+    country,
+    latitude,
+    longitude,
     rating,
     reviewsCount,
     hours,

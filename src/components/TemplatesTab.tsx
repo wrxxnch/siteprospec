@@ -1,6 +1,11 @@
 import { useState, type FormEvent } from 'react';
-import { Check, Palette, Plus, Trash2 } from 'lucide-react';
+import { Check, Eye, Palette, Plus, Trash2 } from 'lucide-react';
 import type { LayoutId, PaletteColors, SiteTemplate } from '../types/siteprospec';
+import {
+  CUSTOM_HTML_EXAMPLE,
+  CUSTOM_HTML_PREVIEW_DATA,
+  renderCustomHtmlTemplate,
+} from '../services/customHtmlTemplate';
 
 interface TemplatesTabProps {
   templates: SiteTemplate[];
@@ -55,6 +60,7 @@ export function TemplatesTab({
     tertiary: '#EFF6FF',
   });
   const [prompt, setPrompt] = useState('');
+  const [htmlTemplate, setHtmlTemplate] = useState('');
   const [formMsg, setFormMsg] = useState<string | null>(null);
 
   function handleCreate(e: FormEvent) {
@@ -67,10 +73,12 @@ export function TemplatesTab({
       layout: newLayout,
       colors: { ...newColors },
       prompt: prompt.trim(),
+      htmlTemplate: htmlTemplate.trim() || undefined,
     });
     setName('');
     setDescription('');
     setPrompt('');
+    setHtmlTemplate('');
     setFormMsg('Template personalizado criado e salvo localmente.');
     window.setTimeout(() => setFormMsg(null), 3000);
   }
@@ -382,6 +390,62 @@ export function TemplatesTab({
             />
           </div>
         </div>
+
+        <section className="space-y-3 border-t border-slate-100 dark:border-slate-800 pt-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                HTML da página (opcional)
+              </h4>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                Se preenchido, este HTML será usado na página exportada. Use os tokens
+                documentados em api.md.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setHtmlTemplate(CUSTOM_HTML_EXAMPLE)}
+              className="inline-flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              <Eye className="h-3.5 w-3.5" />
+              Carregar exemplo
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+            <textarea
+              value={htmlTemplate}
+              onChange={(event) => setHtmlTemplate(event.target.value)}
+              rows={18}
+              spellCheck={false}
+              aria-label="HTML personalizado do template"
+              placeholder={'<!doctype html>\n<html lang="pt-BR">\n  <!-- Cole aqui seu HTML com $nomeempresa, $location, $foto1... -->\n</html>'}
+              className="w-full min-h-[360px] resize-y rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-950 p-3 font-mono text-xs leading-relaxed text-emerald-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-600"
+            />
+            <div className="min-w-0 overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950">
+              <div className="flex items-center gap-2 border-b border-slate-200 dark:border-slate-800 px-3 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                <Eye className="h-3.5 w-3.5" />
+                Prévia com dados de exemplo
+              </div>
+              {htmlTemplate.trim() ? (
+                <iframe
+                  title="Prévia do template HTML"
+                  sandbox=""
+                  srcDoc={renderCustomHtmlTemplate(htmlTemplate, CUSTOM_HTML_PREVIEW_DATA)}
+                  className="h-[420px] w-full bg-white"
+                />
+              ) : (
+                <div className="flex h-[420px] items-center justify-center p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                  Cole HTML ou carregue o exemplo para ver a prévia aqui.
+                </div>
+              )}
+            </div>
+          </div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            O preview é isolado e não executa scripts. O HTML salvo é aplicado quando
+            você gera e exporta a página.
+          </p>
+        </section>
 
         <button
           type="submit"

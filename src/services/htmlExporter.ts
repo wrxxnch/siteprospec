@@ -1,5 +1,6 @@
 import type { GeneratedSiteProposal } from '../types/siteprospec';
 import { getBrandInitials } from '../components/MediaEditorModal';
+import { renderCustomHtmlTemplate } from './customHtmlTemplate';
 
 function escapeHtml(value: string): string {
   return value
@@ -44,6 +45,24 @@ function getInlineSvgIcon(iconName: string, color: string): string {
 }
 
 export function buildStandaloneHtml(proposal: GeneratedSiteProposal): string {
+  if (proposal.htmlTemplate?.trim()) {
+    return renderCustomHtmlTemplate(proposal.htmlTemplate, {
+      businessName: proposal.place.name,
+      location: proposal.place.address,
+      telephone: proposal.place.phone,
+      instagram: proposal.place.instagram,
+      category: proposal.place.category,
+      rating: proposal.place.rating,
+      reviewCount: proposal.place.reviewsCount,
+      hours: proposal.place.hours,
+      website: proposal.place.website,
+      country: proposal.place.country,
+      latitude: proposal.place.latitude,
+      longitude: proposal.place.longitude,
+      photos: proposal.gallery,
+    });
+  }
+
   const { place, content, layout, colors, logo, gallery, mode, firebaseSnippet } =
     proposal;
 
