@@ -942,14 +942,20 @@ Além do HTML, gere:
     }
   });
 
-  // Safe OpenRouter proxy fallback (hardcoded endpoints, preserves Authorization: Bearer <key>, never persists keys)
+  // Safe OpenRouter proxy (hardcoded endpoints; key is forwarded but never persisted)
   for (const route of ['/chat/completions', '/images'] as const) {
     app.post(`/api/openrouter${route}`, async (req: Request, res: Response) => {
       const rawAuth = req.headers.authorization || '';
-      const token = rawAuth.replace(/^Bearer\s+/i, '').trim();
+      const body =
+        req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+          ? { ...req.body }
+          : {};
+      const bodyKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+      delete body.apiKey;
+      const token = bodyKey || rawAuth.replace(/^Bearer\s+/i, '').trim();
       if (!token) {
         res.status(401).json({
-          error: { message: 'Missing Authentication header', code: 401 },
+          error: { message: 'Chave OpenRouter ausente. Configure-a em Chaves API.', code: 401 },
         });
         return;
       }
@@ -970,7 +976,7 @@ Além do HTML, gere:
         const upstream = await fetch(`https://openrouter.ai/api/v1${route}`, {
           method: 'POST',
           headers: forwardHeaders,
-          body: JSON.stringify(req.body ?? {}),
+          body: JSON.stringify(body),
         });
         const text = await upstream.text();
         res.status(upstream.status).type('application/json').send(text);

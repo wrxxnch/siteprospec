@@ -12,8 +12,6 @@ import {
   sanitizeApiKey,
 } from './storage';
 
-const OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1';
-
 async function postOpenRouter(
   endpoint: '/chat/completions' | '/images',
   providedKey: string,
@@ -24,72 +22,21 @@ async function postOpenRouter(
     throw new Error('Chave da API OpenRouter não configurada.');
   }
 
-  const headers = new Headers();
-  headers.set('Content-Type', 'application/json');
-  headers.set('Authorization', `Bearer ${cleanKey}`);
-  headers.set('X-OpenRouter-Title', 'SiteProspec AI');
-  if (typeof window !== 'undefined' && window.location.origin) {
-    headers.set('HTTP-Referer', window.location.origin);
-  }
-
-  const body = JSON.stringify(payload);
-  let res: Response | null = null;
-  let data: Record<string, unknown> = {};
-
   try {
-    res = await fetch(`${OPENROUTER_BASE_URL}${endpoint}`, {
+    // Use the same-origin proxy so browser/network layers cannot strip the
+    // OpenRouter Authorization header before it reaches the upstream API.
+    const proxyRes = await fetch(`/api/openrouter${endpoint}`, {
       method: 'POST',
-      headers,
-      body,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...payload, apiKey: cleanKey }),
     });
-    data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    const data = (await proxyRes.json().catch(() => ({}))) as Record<string, unknown>;
+    return { ok: proxyRes.ok, status: proxyRes.status, data };
   } catch {
-    res = null;
+    throw new Error(
+      'Falha de conexão com a API OpenRouter. Verifique sua rede e tente novamente.'
+    );
   }
-
-  const errObj =
-    data.error && typeof data.error === 'object'
-      ? (data.error as Record<string, unknown>)
-      : null;
-  const errMsg = typeof errObj?.message === 'string' ? errObj.message.toLowerCase() : '';
-  const authHeaderWasStripped =
-    res !== null &&
-    res.status === 401 &&
-    (errMsg.includes('missing authentication header') ||
-      errMsg.includes('no cookie auth credentials') ||
-      errMsg.includes('no api key in the authorization header'));
-
-  // Retry via same-origin server fallback if CORS or browser/extension stripped Authorization header
-  if (!res || authHeaderWasStripped) {
-    try {
-      const proxyRes = await fetch(`/api/openrouter${endpoint}`, {
-        method: 'POST',
-        headers,
-        body,
-      });
-      const proxyData = (await proxyRes.json().catch(() => ({}))) as Record<
-        string,
-        unknown
-      >;
-      return {
-        ok: proxyRes.ok,
-        status: proxyRes.status,
-        data: proxyData,
-      };
-    } catch {
-      if (!res) {
-        throw new Error(
-          'Falha de conexão com a API OpenRouter. Verifique sua rede e tente novamente.'
-        );
-      }
-    }
-  }
-
-  return {
-    ok: res.ok,
-    status: res.status,
-    data,
-  };
 }
 
 const ALLOWED_LUCIDE_ICONS = [
