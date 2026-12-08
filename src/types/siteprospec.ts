@@ -30,6 +30,7 @@ export interface SiteTemplate {
   layout: LayoutId;
   colors: PaletteColors;
   prompt: string;
+  htmlTemplate?: string;
   isCustom: boolean;
   createdAt?: number;
 }
@@ -50,7 +51,11 @@ export interface MapsPlaceData {
   description?: string;
   address?: string;
   phone?: string;
+  instagram?: string;
   website?: string;
+  country?: string;
+  latitude?: number;
+  longitude?: number;
   rating?: number;
   reviewsCount?: number;
   hours?: string;
@@ -99,4 +104,5 @@ export interface GeneratedSiteProposal {
   mode: CreationMode;
   firebaseSnippet: string;
   templateId: string;
+  htmlTemplate?: string;
 }

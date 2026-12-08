@@ -20,6 +20,7 @@ import {
   generateLandingContentWithAI,
 } from '../services/aiGenerator';
 import { buildStandaloneHtml } from '../services/htmlExporter';
+import { renderCustomHtmlTemplate } from '../services/customHtmlTemplate';
 import { parseGoogleMapsUrl } from '../services/mapsParser';
 import { fetchGoogleMapsPlace } from '../services/searchApi';
 import type { AuthSession, ProspectHistoryEvent, ProspectPreview } from '../types';
@@ -245,6 +246,7 @@ export function CreateSiteTab({
         mode,
         firebaseSnippet: mode === 'definitivo' ? firebaseSnippet.trim() : '',
         templateId: selectedTemplate.id,
+        htmlTemplate: selectedTemplate.htmlTemplate,
       });
     } catch (err) {
       setGenerateError(
@@ -479,6 +481,29 @@ export function CreateSiteTab({
                 {placeData.website || 'Website não informado no Google Maps'}
               </span>
             </div>
+            <label className="md:col-span-2">
+              <span className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Instagram da empresa (opcional)
+              </span>
+              <input
+                type="text"
+                value={placeData.instagram || ''}
+                onChange={(event) => {
+                  const instagram = event.target.value;
+                  setPlaceData((prev) => (prev ? { ...prev, instagram } : prev));
+                  setProposal((prev) =>
+                    prev
+                      ? { ...prev, place: { ...prev.place, instagram } }
+                      : prev
+                  );
+                }}
+                placeholder="@nomedaempresa ou https://instagram.com/nomedaempresa"
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-blue-600"
+              />
+              <span className="mt-1 block text-[11px] text-slate-500 dark:text-slate-400">
+                O Google Maps não fornece este dado. Informe-o para preencher $instagram.
+              </span>
+            </label>
           </div>
 
           {/* Found images strip */}
@@ -770,17 +795,45 @@ export function CreateSiteTab({
           )}
 
           {/* Editable Preview */}
-          <EditableLandingPreview
-            place={proposal.place}
-            content={proposal.content}
-            layout={selectedLayout}
-            colors={colors}
-            logo={proposal.logo}
-            gallery={proposal.gallery}
-            onContentChange={(nextContent) =>
-              setProposal((prev) => (prev ? { ...prev, content: nextContent } : prev))
-            }
-          />
+          {proposal.htmlTemplate?.trim() ? (
+            <div className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white">
+              <div className="border-b border-slate-200 dark:border-slate-800 px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Prévia do template HTML personalizado
+              </div>
+              <iframe
+                title="Prévia da página HTML personalizada"
+                sandbox=""
+                srcDoc={renderCustomHtmlTemplate(proposal.htmlTemplate, {
+                  businessName: proposal.place.name,
+                  location: proposal.place.address,
+                  telephone: proposal.place.phone,
+                  instagram: proposal.place.instagram,
+                  category: proposal.place.category,
+                  rating: proposal.place.rating,
+                  reviewCount: proposal.place.reviewsCount,
+                  hours: proposal.place.hours,
+                  website: proposal.place.website,
+                  country: proposal.place.country,
+                  latitude: proposal.place.latitude,
+                  longitude: proposal.place.longitude,
+                  photos: proposal.gallery,
+                })}
+                className="h-[760px] w-full bg-white"
+              />
+            </div>
+          ) : (
+            <EditableLandingPreview
+              place={proposal.place}
+              content={proposal.content}
+              layout={selectedLayout}
+              colors={colors}
+              logo={proposal.logo}
+              gallery={proposal.gallery}
+              onContentChange={(nextContent) =>
+                setProposal((prev) => (prev ? { ...prev, content: nextContent } : prev))
+              }
+            />
+          )}
 
           <MediaEditorModal
             open={mediaModalOpen}
