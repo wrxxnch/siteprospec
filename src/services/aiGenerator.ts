@@ -23,20 +23,24 @@ async function postOpenRouter(
   }
 
   try {
-    // Use the same-origin proxy so browser/network layers cannot strip the
-    // OpenRouter Authorization header before it reaches the upstream API.
-    const proxyRes = await fetch(`/api/openrouter${endpoint}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...payload, apiKey: cleanKey }),
-    });
-    if (proxyRes.status !== 404) {
-      const data = (await proxyRes.json().catch(() => ({}))) as Record<string, unknown>;
-      return { ok: proxyRes.ok, status: proxyRes.status, data };
+    // Use the same-origin proxy when available so browser/network layers
+    // cannot strip the OpenRouter Authorization header before reaching upstream.
+    try {
+      const proxyRes = await fetch(`/api/openrouter${endpoint}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, apiKey: cleanKey }),
+      });
+      const contentType = proxyRes.headers.get('content-type') || '';
+      if (proxyRes.status !== 404 && contentType.includes('application/json')) {
+        const data = (await proxyRes.json().catch(() => ({}))) as Record<string, unknown>;
+        return { ok: proxyRes.ok, status: proxyRes.status, data };
+      }
+    } catch {
+      // Fall back to direct OpenRouter request if proxy route is unreachable
     }
 
-    // Static hosts may not run the Express API route; use the provider directly
-    // only when the same-origin proxy is definitively missing.
+    // Static hosts may not run the API proxy; call OpenRouter directly.
     const headers = new Headers({
       'Content-Type': 'application/json',
       Authorization: `Bearer ${cleanKey}`,
@@ -57,6 +61,204 @@ async function postOpenRouter(
       'Falha de conexão com a API OpenRouter. Verifique sua rede e tente novamente.'
     );
   }
+}
+
+interface ManusAttachment {
+  path?: string;
+  filename?: string;
+  url?: string;
+  mime_type?: string;
+}
+
+interface ManusMessageEvent {
+  type?: string;
+  agent_status?: string;
+  content?: unknown;
+  attachments?: ManusAttachment[];
+  message?: { content?: unknown };
+  structured_output_result?: { success?: boolean; value?: unknown };
+}
+
+function extractTextFromManusContent(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((block) => {
+        if (typeof block === 'string') return block;
+        if (block && typeof block === 'object') {
+          const b = block as Record<string, unknown>;
+          if (typeof b.text === 'string') return b.text;
+          if (typeof b.content === 'string') return b.content;
+        }
+        return '';
+      })
+      .filter(Boolean)
+      .join('\n');
+  }
+  if (content && typeof content === 'object') {
+    const obj = content as Record<string, unknown>;
+    if (typeof obj.text === 'string') return obj.text;
+  }
+  return '';
+}
+
+async function runManusTask(
+  providedKey: string,
+  promptText: string,
+  timeoutMs = 95_000
+): Promise<{
+  text: string;
+  structuredValue?: unknown;
+  attachments: ManusAttachment[];
+}> {
+  const cleanKey = sanitizeApiKey(providedKey || loadApiConfig().manusKey);
+  if (!cleanKey) {
+    throw new Error('Chave da API Manus AI não configurada.');
+  }
+
+  let createRes: Response;
+  try {
+    createRes = await fetch('/api/manus/task.create', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-manus-api-key': cleanKey,
+      },
+      body: JSON.stringify({
+        apiKey: cleanKey,
+        interactive_mode: false,
+        message: {
+          content: [
+            {
+              type: 'text',
+              text: promptText,
+              visibility: 'visible',
+            },
+          ],
+        },
+      }),
+    });
+  } catch {
+    throw new Error('Falha de conexão com a Manus AI. Verifique sua rede e tente novamente.');
+  }
+
+  const createJson = (await createRes.json().catch(() => ({}))) as {
+    ok?: boolean;
+    task_id?: string;
+    task?: { id?: string };
+    error?: { message?: string };
+    message?: string;
+  };
+
+  if (!createRes.ok || createJson.ok === false) {
+    if (createRes.status === 401 || createRes.status === 403) {
+      throw new Error(
+        `Manus AI (${createRes.status}): Chave da API recusada (${
+          createJson.error?.message || createJson.message || 'verifique sua chave em Chaves API'
+        }).`
+      );
+    }
+    throw new Error(
+      `Manus AI (${createRes.status}): ${
+        createJson.error?.message || createJson.message || 'Erro ao iniciar tarefa.'
+      }`
+    );
+  }
+
+  const taskId = createJson.task_id || createJson.task?.id;
+  if (!taskId) {
+    throw new Error('A Manus AI não retornou o identificador da tarefa.');
+  }
+
+  const deadline = Date.now() + timeoutMs;
+  let lastEvents: ManusMessageEvent[] = [];
+
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 1800));
+
+    const [detailRes, msgRes] = await Promise.all([
+      fetch(`/api/manus/task.detail?task_id=${encodeURIComponent(taskId)}`, {
+        headers: { 'x-manus-api-key': cleanKey },
+      }).catch(() => null),
+      fetch(`/api/manus/task.listMessages?task_id=${encodeURIComponent(taskId)}&order=asc`, {
+        headers: { 'x-manus-api-key': cleanKey },
+      }).catch(() => null),
+    ]);
+
+    const detailJson = detailRes
+      ? ((await detailRes.json().catch(() => ({}))) as {
+          task?: { status?: string; error?: string };
+          status?: string;
+        })
+      : {};
+
+    const msgJson = msgRes
+      ? ((await msgRes.json().catch(() => ({}))) as {
+          data?: ManusMessageEvent[];
+          events?: ManusMessageEvent[];
+          messages?: ManusMessageEvent[];
+        })
+      : {};
+
+    const events = msgJson.data || msgJson.events || msgJson.messages || [];
+    if (events.length > 0) {
+      lastEvents = events;
+    }
+
+    const statusFromEvents = [...events]
+      .reverse()
+      .find((e) => e.type === 'status_update' && e.agent_status)?.agent_status;
+    const status = (
+      detailJson.task?.status ||
+      detailJson.status ||
+      statusFromEvents ||
+      'running'
+    ).toLowerCase();
+
+    const assistantMessages = lastEvents.filter(
+      (e) => e.type === 'assistant_message' || (e.content && e.type !== 'user_message')
+    );
+    const structuredEvent = [...lastEvents]
+      .reverse()
+      .find((e) => e.type === 'structured_output_result' && e.structured_output_result?.value);
+
+    if (status === 'error' || status === 'failed') {
+      throw new Error(
+        `Manus AI encerrou a tarefa com erro${
+          detailJson.task?.error ? `: ${detailJson.task.error}` : '.'
+        }`
+      );
+    }
+
+    const hasResult =
+      Boolean(structuredEvent) ||
+      assistantMessages.some(
+        (m) =>
+          Boolean(extractTextFromManusContent(m.content || m.message?.content).trim()) ||
+          Boolean(m.attachments?.length)
+      );
+
+    if (
+      status === 'stopped' ||
+      status === 'completed' ||
+      status === 'done' ||
+      (status === 'waiting' && hasResult)
+    ) {
+      const texts = assistantMessages
+        .map((m) => extractTextFromManusContent(m.content || m.message?.content).trim())
+        .filter(Boolean);
+      const attachments = assistantMessages.flatMap((m) => m.attachments || []);
+      return {
+        text: texts[texts.length - 1] || '',
+        structuredValue: structuredEvent?.structured_output_result?.value,
+        attachments,
+      };
+    }
+  }
+
+  throw new Error(
+    'A tarefa na Manus AI excedeu o tempo limite de resposta. Tente novamente.'
+  );
 }
 
 const ALLOWED_LUCIDE_ICONS = [
@@ -239,7 +441,16 @@ function parseLooseJson(text: string): unknown {
     .replace(/^```\s*/i, '')
     .replace(/```\s*$/i, '')
     .trim();
-  return JSON.parse(cleaned);
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const firstBrace = cleaned.indexOf('{');
+    const lastBrace = cleaned.lastIndexOf('}');
+    if (firstBrace >= 0 && lastBrace > firstBrace) {
+      return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
+    }
+    throw new Error('Formato JSON inválido.');
+  }
 }
 
 export async function generateLandingContentWithAI(
@@ -312,6 +523,33 @@ export async function generateLandingContentWithAI(
         err instanceof Error
           ? `Erro no Google Gemini: ${err.message}`
           : 'Erro inesperado ao gerar conteúdo com Google Gemini.'
+      );
+    }
+  }
+
+  if (config.provider === 'manus') {
+    const manusKey = sanitizeApiKey(config.manusKey || loadApiConfig().manusKey);
+    if (!manusKey) {
+      throw new Error('Chave da API Manus AI não configurada.');
+    }
+
+    const result = await runManusTask(
+      manusKey,
+      `${prompt}\n\nResponda diretamente sem navegar na web usando apenas os dados fornecidos acima. Retorne exclusivamente o JSON.`
+    );
+
+    if (result.structuredValue) {
+      return normalizeLandingJson(result.structuredValue, place);
+    }
+    if (!result.text) {
+      throw new Error('A Manus AI não retornou conteúdo de texto.');
+    }
+    try {
+      const parsed = parseLooseJson(result.text);
+      return normalizeLandingJson(parsed, place);
+    } catch {
+      throw new Error(
+        'A Manus AI retornou um formato inválido. Tente gerar novamente.'
       );
     }
   }
@@ -419,6 +657,34 @@ export async function generateFallbackImagesWithAI(
       throw new Error('O Google Gemini não retornou nenhuma imagem.');
     }
     return urls;
+  }
+
+  if (config.provider === 'manus') {
+    const manusKey = sanitizeApiKey(config.manusKey || loadApiConfig().manusKey);
+    if (!manusKey) {
+      throw new Error('Chave da Manus AI ausente para gerar imagens.');
+    }
+
+    const result = await runManusTask(
+      manusKey,
+      `Gere ${count} imagens editoriais em proporção 16:9 para "${place.name}" (${
+        place.category || 'estabelecimento local'
+      }). Estilo: ${template.prompt}. Anexe os arquivos de imagem gerados na resposta.`
+    );
+
+    const attachmentUrls = result.attachments
+      .map((a) => a.url)
+      .filter((u): u is string => Boolean(u && /^https?:\/\//i.test(u)));
+    const textMatches =
+      result.text.match(/https?:\/\/[^\s)"'<>]+\.(?:png|jpe?g|webp|gif)(?:\?[^\s)"'<>]*)?/gi) ||
+      [];
+    const combined = Array.from(new Set([...attachmentUrls, ...textMatches])).slice(0, count);
+    if (combined.length === 0) {
+      throw new Error(
+        'A Manus AI não retornou arquivos de imagem nesta execução. Você pode enviar fotos manualmente pelo editor.'
+      );
+    }
+    return combined;
   }
 
   // OpenRouter image generation via POST https://openrouter.ai/api/v1/images

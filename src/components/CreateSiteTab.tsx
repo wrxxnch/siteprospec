@@ -1,7 +1,9 @@
 import { useState, type FormEvent } from 'react';
 import {
   AlertCircle,
+  Check,
   Clock,
+  Copy,
   Download,
   ExternalLink,
   Globe,
@@ -14,7 +16,7 @@ import {
   Sparkles,
   Star,
 } from 'lucide-react';
-import { saveProspectPreview } from '../lib/firestoreStore';
+import { createPublicTimedPreview } from '../lib/firestoreStore';
 import {
   generateFallbackImagesWithAI,
   generateLandingContentWithAI,
@@ -48,7 +50,6 @@ interface CreateSiteTabProps {
   onChangeColor: (key: keyof PaletteColors, value: string) => void;
   onRequireApiKey: (section: 'maps' | 'ai', message: string) => void;
   authSession: AuthSession | null;
-  onOpenAuthModal: () => void;
   onPreviewPublished: (prospect: ProspectPreview, event: ProspectHistoryEvent) => void;
 }
 
@@ -61,7 +62,6 @@ export function CreateSiteTab({
   onChangeColor,
   onRequireApiKey,
   authSession,
-  onOpenAuthModal,
   onPreviewPublished,
 }: CreateSiteTabProps) {
   const [mapsUrl, setMapsUrl] = useState('');
@@ -82,6 +82,7 @@ export function CreateSiteTab({
   const [timerMinutes, setTimerMinutes] = useState(1440);
   const [publishing, setPublishing] = useState(false);
   const [publishedUrl, setPublishedUrl] = useState<string | null>(null);
+  const [copiedLink, setCopiedLink] = useState(false);
   const [publishError, setPublishError] = useState<string | null>(null);
 
   const urlInspection = mapsUrl.trim() ? parseGoogleMapsUrl(mapsUrl) : null;
@@ -107,6 +108,14 @@ export function CreateSiteTab({
       onRequireApiKey(
         'ai',
         'Configure sua chave da API OpenRouter antes de analisar e gerar o site.'
+      );
+      return false;
+    }
+
+    if (apiConfig.provider === 'manus' && !apiConfig.manusKey.trim()) {
+      onRequireApiKey(
+        'ai',
+        'Configure sua chave da API Manus AI antes de analisar e gerar o site.'
       );
       return false;
     }
@@ -153,6 +162,10 @@ export function CreateSiteTab({
     }
     if (apiConfig.provider === 'openrouter' && !apiConfig.openrouterKey.trim()) {
       onRequireApiKey('ai', 'Configure a chave da OpenRouter para gerar imagens.');
+      return;
+    }
+    if (apiConfig.provider === 'manus' && !apiConfig.manusKey.trim()) {
+      onRequireApiKey('ai', 'Configure a chave da Manus AI para gerar imagens.');
       return;
     }
 
@@ -284,49 +297,31 @@ export function CreateSiteTab({
 
   async function handlePublishTimedPreview() {
     if (!proposal) return;
-    if (!authSession) {
-      onOpenAuthModal();
-      return;
-    }
 
     setPublishing(true);
     setPublishError(null);
+    setCopiedLink(false);
 
     try {
       const activeProposal: GeneratedSiteProposal = {
         ...proposal,
         layout: selectedLayout,
         colors: { ...colors },
-        mode: creationMode,
-        firebaseSnippet: creationMode === 'definitivo' ? firebaseSnippet.trim() : '',
-      };
-      const htmlContent = buildStandaloneHtml(activeProposal);
-      const now = Date.now();
-      const draft: ProspectPreview = {
-        id: '',
-        token: '',
-        businessName: proposal.place.name,
-        niche: proposal.place.category || 'Estabelecimento local',
-        city: proposal.place.address || '',
-        phone: proposal.place.phone || '',
-        currentWebsite: proposal.place.website || '',
-        objective: proposal.content.hero.title,
-        styleTone: selectedTemplate.name,
-        htmlContent,
-        pitchWhatsApp: `Olá! Preparei uma prévia exclusiva do novo site para ${proposal.place.name}: {{LINK_PREVIA}}`,
-        pitchEmail: `Prévia de site para ${proposal.place.name}: {{LINK_PREVIA}}`,
-        auditSummary: [],
-        status: 'gerado',
-        createdByEmail: authSession.email,
-        createdByName: authSession.displayName,
-        createdAt: now,
-        durationMinutes: timerMinutes,
-        expiresAt: now + timerMinutes * 60 * 1000,
-        viewCount: 0,
+        mode: 'basico',
+        firebaseSnippet: '',
       };
 
-      const saved = await saveProspectPreview(authSession.idToken, draft);
-      onPreviewPublished(saved.prospect, saved.event);
+      const saved = await createPublicTimedPreview(
+        {
+          proposal: activeProposal,
+          durationMinutes: timerMinutes,
+          styleTone: selectedTemplate.name,
+        },
+        authSession?.idToken
+      );
+      if (saved.event) {
+        onPreviewPublished(saved.prospect, saved.event);
+      }
       setPublishedUrl(buildPreviewUrl(saved.prospect.token));
     } catch (err) {
       setPublishError(
@@ -335,6 +330,13 @@ export function CreateSiteTab({
     } finally {
       setPublishing(false);
     }
+  }
+
+  async function handleCopyPublishedUrl() {
+    if (!publishedUrl) return;
+    await navigator.clipboard.writeText(publishedUrl);
+    setCopiedLink(true);
+    window.setTimeout(() => setCopiedLink(false), 2000);
   }
 
   return (
@@ -745,13 +747,7 @@ export function CreateSiteTab({
                   className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/60 rounded hover:bg-blue-100 dark:hover:bg-blue-900/60 cursor-pointer whitespace-nowrap"
                 >
                   <Share2 className="h-3 w-3" />
-                  <span>
-                    {publishing
-                      ? 'Publicando...'
-                      : authSession
-                        ? 'Gerar Link com Timer'
-                        : 'Entrar e Gerar Link'}
-                  </span>
+                  <span>{publishing ? 'Publicando...' : 'Gerar Link com Timer'}</span>
                 </button>
               </div>
 
@@ -774,23 +770,42 @@ export function CreateSiteTab({
 
           {publishedUrl && (
             <div className="p-3.5 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs">
-              <div className="space-y-0.5">
+              <div className="space-y-0.5 min-w-0">
                 <div className="font-semibold text-emerald-900 dark:text-emerald-200">
-                  Link de prévia para o cliente publicado com temporizador ativo
+                  Prévia pública salva temporariamente com temporizador ativo
                 </div>
-                <div className="font-mono text-emerald-800 dark:text-emerald-300">
+                <div className="font-mono text-emerald-800 dark:text-emerald-300 truncate">
                   {publishedUrl}
                 </div>
               </div>
-              <a
-                href={publishedUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800"
-              >
-                <span>Abrir prévia</span>
-                <ExternalLink className="h-3.5 w-3.5" />
-              </a>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleCopyPublishedUrl}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-emerald-900 dark:text-emerald-100 bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 rounded-lg hover:bg-emerald-100/60 dark:hover:bg-emerald-900/50 cursor-pointer"
+                >
+                  {copiedLink ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-600" />
+                      <span>Copiado</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" />
+                      <span>Copiar link</span>
+                    </>
+                  )}
+                </button>
+                <a
+                  href={publishedUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-white bg-emerald-700 rounded-lg hover:bg-emerald-800"
+                >
+                  <span>Abrir prévia</span>
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              </div>
             </div>
           )}
 

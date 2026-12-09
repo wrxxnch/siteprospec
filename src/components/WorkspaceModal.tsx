@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Clock, History, LogOut, ShieldCheck, X } from 'lucide-react';
 import type {
   AllowedUser,
@@ -52,6 +52,12 @@ export function WorkspaceModal({
   onEventLogged,
 }: WorkspaceModalProps) {
   const [tab, setTab] = useState<WorkspaceDrawerTab>(initialTab);
+
+  useEffect(() => {
+    if (open) {
+      setTab(initialTab);
+    }
+  }, [open, initialTab]);
 
   if (!open) return null;
 

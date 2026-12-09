@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { History, KeyRound, Moon, ShieldCheck, Sun } from 'lucide-react';
 import {
+  getRedirectResult,
   onAuthStateChanged,
   signInWithPopup,
   signInWithRedirect,
@@ -152,13 +153,21 @@ function SiteProspecApp() {
   }, []);
 
   useEffect(() => {
+    void getRedirectResult(auth).catch((err: unknown) => {
+      setAuthError(
+        err instanceof Error ? err.message : 'Falha ao concluir login com Google.'
+      );
+    });
+
     const unsub = onAuthStateChanged(auth, async (user) => {
       if (!user || !user.email) {
         setSession(null);
         setUnauthorizedEmail(null);
+        setAuthLoading(false);
         return;
       }
 
+      setAuthLoading(true);
       try {
         const idToken = await user.getIdToken();
         const email = normalizeEmail(user.email);
@@ -192,6 +201,8 @@ function SiteProspecApp() {
             ? err.message
             : 'Erro ao validar sessão com o servidor.'
         );
+      } finally {
+        setAuthLoading(false);
       }
     });
     return () => unsub();
@@ -202,6 +213,7 @@ function SiteProspecApp() {
     setAuthLoading(true);
     try {
       await signInWithPopup(auth, googleProvider);
+      // onAuthStateChanged finishes verifying access and clears authLoading
     } catch (err: unknown) {
       const code =
         typeof err === 'object' && err !== null && 'code' in err
@@ -209,6 +221,10 @@ function SiteProspecApp() {
           : '';
       if (code === 'auth/popup-blocked') {
         await signInWithRedirect(auth, googleProvider);
+        return;
+      }
+      setAuthLoading(false);
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         return;
       }
       if (code === 'auth/unauthorized-domain') {
@@ -220,8 +236,6 @@ function SiteProspecApp() {
           err instanceof Error ? err.message : 'Falha ao autenticar com Google.'
         );
       }
-    } finally {
-      setAuthLoading(false);
     }
   }
 
@@ -293,7 +307,9 @@ function SiteProspecApp() {
   const hasAiKey =
     apiConfig.provider === 'gemini'
       ? Boolean(apiConfig.geminiKey.trim())
-      : Boolean(apiConfig.openrouterKey.trim());
+      : apiConfig.provider === 'manus'
+        ? Boolean(apiConfig.manusKey.trim())
+        : Boolean(apiConfig.openrouterKey.trim());
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
@@ -415,10 +431,6 @@ function SiteProspecApp() {
             onChangeColor={handleChangeColor}
             onRequireApiKey={openApiModalFor}
             authSession={session}
-            onOpenAuthModal={() => {
-              setWorkspaceTab('history');
-              setWorkspaceOpen(true);
-            }}
             onPreviewPublished={(prospect, event) => {
               setProspects((prev) => [prospect, ...prev]);
               setHistory((prev) => [event, ...prev]);
@@ -449,8 +461,12 @@ function SiteProspecApp() {
           <span>SiteProspec AI</span>
           <span>
             Provedor ativo:{' '}
-            {apiConfig.provider === 'gemini' ? 'Google Gemini' : 'OpenRouter'} · Chaves
-            e tema salvos apenas neste navegador
+            {apiConfig.provider === 'gemini'
+              ? 'Google Gemini'
+              : apiConfig.provider === 'manus'
+                ? 'Manus AI'
+                : 'OpenRouter'}{' '}
+            · Chaves e tema salvos apenas neste navegador
           </span>
         </div>
       </footer>

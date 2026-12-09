@@ -32,6 +32,7 @@ export function ApiKeysModal({
   const [provider, setProvider] = useState<AIProvider>(config.provider);
   const [geminiInput, setGeminiInput] = useState('');
   const [openrouterInput, setOpenrouterInput] = useState('');
+  const [manusInput, setManusInput] = useState('');
   const [textModel, setTextModel] = useState(
     config.openrouterTextModel || DEFAULT_OPENROUTER_TEXT_MODEL
   );
@@ -50,6 +51,7 @@ export function ApiKeysModal({
       setImageModel(config.openrouterImageModel || DEFAULT_OPENROUTER_IMAGE_MODEL);
       setGeminiInput('');
       setOpenrouterInput('');
+      setManusInput('');
       setSearchApiInput('');
       setFeedback(null);
       setErrorMsg(null);
@@ -114,6 +116,27 @@ export function ApiKeysModal({
       return;
     }
 
+    if (provider === 'manus') {
+      const cleanedManus = sanitizeApiKey(manusInput);
+      const nextManusKey = cleanedManus || sanitizeApiKey(config.manusKey);
+      if (!nextManusKey) {
+        setErrorMsg('Informe a chave da API Manus AI antes de salvar.');
+        return;
+      }
+      saveAiSettings({
+        provider: 'manus',
+        manusKey: cleanedManus || undefined,
+      });
+      onConfigChange({
+        ...config,
+        provider: 'manus',
+        manusKey: nextManusKey,
+      });
+      setManusInput('');
+      setFeedback('Provedor Manus AI salvo neste navegador.');
+      return;
+    }
+
     const cleanedOr = sanitizeApiKey(openrouterInput);
     const nextOrKey = cleanedOr || sanitizeApiKey(config.openrouterKey);
     if (!nextOrKey) {
@@ -155,6 +178,10 @@ export function ApiKeysModal({
       onConfigChange({ ...config, geminiKey: '' });
       setGeminiInput('');
       setFeedback('Chave Google Gemini removida deste navegador.');
+    } else if (targetProvider === 'manus') {
+      onConfigChange({ ...config, manusKey: '' });
+      setManusInput('');
+      setFeedback('Chave Manus AI removida deste navegador.');
     } else {
       onConfigChange({ ...config, openrouterKey: '' });
       setOpenrouterInput('');
@@ -314,7 +341,7 @@ export function ApiKeysModal({
                   </p>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
+                <div className="grid grid-cols-3 gap-2 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
                   <button
                     type="button"
                     onClick={() => setProvider('gemini')}
@@ -336,6 +363,17 @@ export function ApiKeysModal({
                     }`}
                   >
                     OpenRouter
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setProvider('manus')}
+                    className={`py-2 px-3 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                      provider === 'manus'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    Manus AI
                   </button>
                 </div>
 
@@ -377,6 +415,49 @@ export function ApiKeysModal({
                         Chave Gemini configurada neste navegador (oculta por segurança).
                       </p>
                     )}
+                  </div>
+                ) : provider === 'manus' ? (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label
+                        htmlFor="manus-key-input"
+                        className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                      >
+                        Chave da API Manus AI
+                      </label>
+                      {config.manusKey && (
+                        <button
+                          type="button"
+                          onClick={() => handleClearAi('manus')}
+                          className="inline-flex items-center gap-1 text-xs text-red-600 dark:text-red-400 hover:text-red-800 dark:hover:text-red-300 cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>Remover</span>
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      id="manus-key-input"
+                      type="password"
+                      autoComplete="off"
+                      value={manusInput}
+                      onChange={(e) => setManusInput(e.target.value)}
+                      placeholder={
+                        config.manusKey
+                          ? '•••••••••••••••••••• (salva neste navegador — digite para substituir)'
+                          : 'Cole sua chave da API Manus AI (sk-...)'
+                      }
+                      className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                    />
+                    {config.manusKey && (
+                      <p className="text-xs text-emerald-700 dark:text-emerald-400">
+                        Chave Manus AI configurada neste navegador (oculta por segurança).
+                      </p>
+                    )}
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                      As tarefas são executadas em <span className="font-mono">api.manus.ai</span>{' '}
+                      via proxy sem armazenar sua chave no servidor.
+                    </p>
                   </div>
                 ) : (
                   <div className="space-y-4">

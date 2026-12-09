@@ -1,4 +1,4 @@
-export type AIProvider = 'gemini' | 'openrouter';
+export type AIProvider = 'gemini' | 'openrouter' | 'manus';
 
 export interface ApiConfigState {
   provider: AIProvider;
@@ -6,6 +6,7 @@ export interface ApiConfigState {
   openrouterKey: string;
   openrouterTextModel: string;
   openrouterImageModel: string;
+  manusKey: string;
   searchApiKey: string;
 }
 

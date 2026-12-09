@@ -119,3 +119,11 @@ export function buildPreviewUrl(token: string): string {
   if (typeof window === 'undefined') return `/preview/${token}`;
   return `${window.location.origin}/preview/${token}`;
 }
+
+export function getBrandInitials(name: string): string {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return 'SP';
+  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+  return `${words[0][0]}${words[1][0]}`.toUpperCase();
+}
+

@@ -41,6 +41,7 @@ export interface ProspectPreview {
   lastViewedAt?: number;
   clientApprovedAt?: number;
   clientFeedback?: string;
+  temporary?: boolean;
 }
 
 export type HistoryEventType =

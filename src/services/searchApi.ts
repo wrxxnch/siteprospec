@@ -226,7 +226,8 @@ export async function fetchGoogleMapsPlace(
       const resolveRes = await fetch(
         `/api/maps/expand-short-url?url=${encodeURIComponent(parsed.normalizedUrl)}`
       );
-      if (resolveRes.ok) {
+      const contentType = resolveRes.headers.get('content-type') || '';
+      if (resolveRes.ok && contentType.includes('application/json')) {
         const expanded = (await resolveRes.json()) as { expandedUrl?: string };
         if (expanded.expandedUrl) {
           const reParsed = parseGoogleMapsUrl(expanded.expandedUrl);

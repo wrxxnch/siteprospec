@@ -134,11 +134,28 @@ function stringifyNumber(value?: number, locale?: string): string {
     : '';
 }
 
+function safeImageUrl(value?: string): string {
+  const input = value?.trim();
+  if (!input) return '';
+  if (input.startsWith('/template-samples/')) return input;
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[a-zA-Z0-9+/=]+$/i.test(input)) {
+    return input;
+  }
+  try {
+    const parsed = new URL(input);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:'
+      ? parsed.toString()
+      : '';
+  } catch {
+    return '';
+  }
+}
+
 export function renderCustomHtmlTemplate(
   template: string,
   data: CustomHtmlTemplateData
 ): string {
-  const photos = (data.photos || []).filter(Boolean).slice(0, 12);
+  const photos = (data.photos || []).map(safeImageUrl).filter(Boolean).slice(0, 12);
   const rating =
     typeof data.rating === 'number' && Number.isFinite(data.rating)
       ? data.rating.toFixed(1)

@@ -6,6 +6,7 @@ export const STORAGE_KEYS = {
   OPENROUTER_API_KEY: 'SITEPROSPEC_OPENROUTER_API_KEY',
   OPENROUTER_TEXT_MODEL: 'SITEPROSPEC_OPENROUTER_TEXT_MODEL',
   OPENROUTER_IMAGE_MODEL: 'SITEPROSPEC_OPENROUTER_IMAGE_MODEL',
+  MANUS_API_KEY: 'SITEPROSPEC_MANUS_API_KEY',
   SEARCHAPI_KEY: 'SITEPROSPEC_SEARCHAPI_KEY',
   CUSTOM_TEMPLATES: 'SITEPROSPEC_CUSTOM_TEMPLATES',
   THEME: 'SITEPROSPEC_THEME',
@@ -150,12 +151,18 @@ export function loadApiConfig(): ApiConfigState {
       openrouterKey: '',
       openrouterTextModel: DEFAULT_OPENROUTER_TEXT_MODEL,
       openrouterImageModel: DEFAULT_OPENROUTER_IMAGE_MODEL,
+      manusKey: '',
       searchApiKey: '',
     };
   }
 
   const rawProvider = localStorage.getItem(STORAGE_KEYS.AI_PROVIDER);
-  const provider: AIProvider = rawProvider === 'openrouter' ? 'openrouter' : 'gemini';
+  const provider: AIProvider =
+    rawProvider === 'openrouter'
+      ? 'openrouter'
+      : rawProvider === 'manus'
+        ? 'manus'
+        : 'gemini';
 
   return {
     provider,
@@ -167,6 +174,7 @@ export function loadApiConfig(): ApiConfigState {
     openrouterImageModel:
       localStorage.getItem(STORAGE_KEYS.OPENROUTER_IMAGE_MODEL)?.trim() ||
       DEFAULT_OPENROUTER_IMAGE_MODEL,
+    manusKey: sanitizeApiKey(localStorage.getItem(STORAGE_KEYS.MANUS_API_KEY)),
     searchApiKey: sanitizeApiKey(localStorage.getItem(STORAGE_KEYS.SEARCHAPI_KEY)),
   };
 }
@@ -189,6 +197,7 @@ export function saveAiSettings(params: {
   openrouterKey?: string;
   openrouterTextModel?: string;
   openrouterImageModel?: string;
+  manusKey?: string;
 }): void {
   localStorage.setItem(STORAGE_KEYS.AI_PROVIDER, params.provider);
 
@@ -202,6 +211,12 @@ export function saveAiSettings(params: {
     const cleanedOr = sanitizeApiKey(params.openrouterKey);
     if (cleanedOr) {
       localStorage.setItem(STORAGE_KEYS.OPENROUTER_API_KEY, cleanedOr);
+    }
+  }
+  if (params.manusKey !== undefined) {
+    const cleanedManus = sanitizeApiKey(params.manusKey);
+    if (cleanedManus) {
+      localStorage.setItem(STORAGE_KEYS.MANUS_API_KEY, cleanedManus);
     }
   }
   if (params.openrouterTextModel !== undefined) {
@@ -221,8 +236,10 @@ export function saveAiSettings(params: {
 export function clearAiKey(provider: AIProvider): void {
   if (provider === 'gemini') {
     localStorage.removeItem(STORAGE_KEYS.GEMINI_API_KEY);
-  } else {
+  } else if (provider === 'openrouter') {
     localStorage.removeItem(STORAGE_KEYS.OPENROUTER_API_KEY);
+  } else {
+    localStorage.removeItem(STORAGE_KEYS.MANUS_API_KEY);
   }
 }
 

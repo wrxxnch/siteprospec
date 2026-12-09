@@ -1,5 +1,5 @@
 import type { GeneratedSiteProposal } from '../types/siteprospec';
-import { getBrandInitials } from '../components/MediaEditorModal';
+import { getBrandInitials } from '../utils/format';
 import { renderCustomHtmlTemplate } from './customHtmlTemplate';
 
 function escapeHtml(value: string): string {
@@ -24,6 +24,28 @@ function safeHref(url: string | undefined): string {
   return '#contato';
 }
 
+function safeImageUrl(value: string | null | undefined): string {
+  const input = value?.trim();
+  if (!input) return '';
+  if (input.startsWith('/template-samples/')) return input;
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[a-zA-Z0-9+/=]+$/i.test(input)) {
+    return input;
+  }
+  try {
+    const parsed = new URL(input);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:'
+      ? parsed.toString()
+      : '';
+  } catch {
+    return '';
+  }
+}
+
+function safeColor(value: string | undefined, fallback: string): string {
+  const trimmed = value?.trim() || '';
+  return /^#[0-9a-fA-F]{3,8}$/.test(trimmed) ? trimmed : fallback;
+}
+
 function getInlineSvgIcon(iconName: string, color: string): string {
   const common = `width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="${escapeHtml(
     color
@@ -45,6 +67,11 @@ function getInlineSvgIcon(iconName: string, color: string): string {
 }
 
 export function buildStandaloneHtml(proposal: GeneratedSiteProposal): string {
+  const safeGallery = (proposal.gallery || [])
+    .map((u) => safeImageUrl(u))
+    .filter(Boolean)
+    .slice(0, 12);
+
   if (proposal.htmlTemplate?.trim()) {
     return renderCustomHtmlTemplate(proposal.htmlTemplate, {
       businessName: proposal.place.name,
@@ -59,12 +86,18 @@ export function buildStandaloneHtml(proposal: GeneratedSiteProposal): string {
       country: proposal.place.country,
       latitude: proposal.place.latitude,
       longitude: proposal.place.longitude,
-      photos: proposal.gallery,
+      photos: safeGallery,
     });
   }
 
-  const { place, content, layout, colors, logo, gallery, mode, firebaseSnippet } =
-    proposal;
+  const { place, content, layout, logo, mode, firebaseSnippet } = proposal;
+  const colors = {
+    primary: safeColor(proposal.colors?.primary, '#1D4ED8'),
+    secondary: safeColor(proposal.colors?.secondary, '#0F172A'),
+    tertiary: safeColor(proposal.colors?.tertiary, '#EFF6FF'),
+  };
+  const gallery = safeGallery;
+  const safeLogoUrl = safeImageUrl(logo?.url);
 
   const isGlass = layout === 'glassmorfismo';
   const isBento = layout === 'bento';
@@ -81,8 +114,8 @@ export function buildStandaloneHtml(proposal: GeneratedSiteProposal): string {
     ? 'bg-white/75 backdrop-blur-md border border-white/70 shadow-sm'
     : 'bg-white border border-slate-200';
 
-  const logoHtml = logo.url
-    ? `<img src="${escapeHtml(logo.url)}" alt="${escapeHtml(
+  const logoHtml = safeLogoUrl
+    ? `<img src="${escapeHtml(safeLogoUrl)}" alt="${escapeHtml(
         place.name
       )}" referrerpolicy="no-referrer" class="h-9 w-9 rounded-lg object-contain border border-slate-200 bg-white p-0.5 shrink-0" />`
     : `<div class="h-9 w-9 rounded-lg flex items-center justify-center font-bold text-xs text-white shrink-0" style="background-color:${escapeHtml(
