@@ -9,6 +9,7 @@ export const STORAGE_KEYS = {
   MANUS_API_KEY: 'SITEPROSPEC_MANUS_API_KEY',
   SEARCHAPI_KEY: 'SITEPROSPEC_SEARCHAPI_KEY',
   CUSTOM_TEMPLATES: 'SITEPROSPEC_CUSTOM_TEMPLATES',
+  TEMPLATE_OVERRIDES: 'SITEPROSPEC_TEMPLATE_OVERRIDES',
   THEME: 'SITEPROSPEC_THEME',
 } as const;
 
@@ -233,6 +234,79 @@ export function saveAiSettings(params: {
   }
 }
 
+export function getDefaultApiConfig(): ApiConfigState {
+  return {
+    provider: 'gemini',
+    geminiKey: '',
+    openrouterKey: '',
+    openrouterTextModel: DEFAULT_OPENROUTER_TEXT_MODEL,
+    openrouterImageModel: DEFAULT_OPENROUTER_IMAGE_MODEL,
+    manusKey: '',
+    searchApiKey: '',
+  };
+}
+
+export function applyFullApiConfigToLocal(config: ApiConfigState): ApiConfigState {
+  const sanitized: ApiConfigState = {
+    provider:
+      config.provider === 'openrouter'
+        ? 'openrouter'
+        : config.provider === 'manus'
+          ? 'manus'
+          : 'gemini',
+    geminiKey: sanitizeApiKey(config.geminiKey),
+    openrouterKey: sanitizeApiKey(config.openrouterKey),
+    openrouterTextModel:
+      config.openrouterTextModel?.trim() || DEFAULT_OPENROUTER_TEXT_MODEL,
+    openrouterImageModel:
+      config.openrouterImageModel?.trim() || DEFAULT_OPENROUTER_IMAGE_MODEL,
+    manusKey: sanitizeApiKey(config.manusKey),
+    searchApiKey: sanitizeApiKey(config.searchApiKey),
+  };
+
+  if (typeof window !== 'undefined') {
+    localStorage.setItem(STORAGE_KEYS.AI_PROVIDER, sanitized.provider);
+    if (sanitized.geminiKey) {
+      localStorage.setItem(STORAGE_KEYS.GEMINI_API_KEY, sanitized.geminiKey);
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.GEMINI_API_KEY);
+    }
+    if (sanitized.openrouterKey) {
+      localStorage.setItem(STORAGE_KEYS.OPENROUTER_API_KEY, sanitized.openrouterKey);
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.OPENROUTER_API_KEY);
+    }
+    if (sanitized.manusKey) {
+      localStorage.setItem(STORAGE_KEYS.MANUS_API_KEY, sanitized.manusKey);
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.MANUS_API_KEY);
+    }
+    if (sanitized.searchApiKey) {
+      localStorage.setItem(STORAGE_KEYS.SEARCHAPI_KEY, sanitized.searchApiKey);
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.SEARCHAPI_KEY);
+    }
+    localStorage.setItem(
+      STORAGE_KEYS.OPENROUTER_TEXT_MODEL,
+      sanitized.openrouterTextModel
+    );
+    localStorage.setItem(
+      STORAGE_KEYS.OPENROUTER_IMAGE_MODEL,
+      sanitized.openrouterImageModel
+    );
+  }
+
+  return sanitized;
+}
+
+export function clearAllLocalApiKeys(): void {
+  if (typeof window === 'undefined') return;
+  localStorage.removeItem(STORAGE_KEYS.GEMINI_API_KEY);
+  localStorage.removeItem(STORAGE_KEYS.OPENROUTER_API_KEY);
+  localStorage.removeItem(STORAGE_KEYS.MANUS_API_KEY);
+  localStorage.removeItem(STORAGE_KEYS.SEARCHAPI_KEY);
+}
+
 export function clearAiKey(provider: AIProvider): void {
   if (provider === 'gemini') {
     localStorage.removeItem(STORAGE_KEYS.GEMINI_API_KEY);
@@ -261,4 +335,29 @@ export function loadCustomTemplates(): SiteTemplate[] {
 
 export function saveCustomTemplates(templates: SiteTemplate[]): void {
   localStorage.setItem(STORAGE_KEYS.CUSTOM_TEMPLATES, JSON.stringify(templates));
+}
+
+export function loadTemplateOverrides(): Record<
+  string,
+  Omit<SiteTemplate, 'id' | 'isCustom' | 'createdAt'>
+> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.TEMPLATE_OVERRIDES);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return parsed as Record<
+      string,
+      Omit<SiteTemplate, 'id' | 'isCustom' | 'createdAt'>
+    >;
+  } catch {
+    return {};
+  }
+}
+
+export function saveTemplateOverrides(
+  overrides: Record<string, Omit<SiteTemplate, 'id' | 'isCustom' | 'createdAt'>>
+): void {
+  localStorage.setItem(STORAGE_KEYS.TEMPLATE_OVERRIDES, JSON.stringify(overrides));
 }

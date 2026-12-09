@@ -1,6 +1,6 @@
-import type { GeneratedSiteProposal } from '../types/siteprospec';
-import { getBrandInitials } from '../utils/format';
-import { renderCustomHtmlTemplate } from './customHtmlTemplate';
+import type { GeneratedSiteProposal } from '../types/siteprospec.js';
+import { getBrandInitials } from '../utils/format.js';
+import { renderCustomHtmlTemplate } from './customHtmlTemplate.js';
 
 function escapeHtml(value: string): string {
   return value
@@ -25,10 +25,11 @@ function safeHref(url: string | undefined): string {
 }
 
 function safeImageUrl(value: string | null | undefined): string {
-  const input = value?.trim();
-  if (!input) return '';
-  if (input.startsWith('/template-samples/')) return input;
-  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[a-zA-Z0-9+/=]+$/i.test(input)) {
+  const raw = value?.trim();
+  if (!raw) return '';
+  if (raw.startsWith('/template-samples/')) return raw;
+  const input = raw.startsWith('//') ? `https:${raw}` : raw;
+  if (/^data:image\/(png|jpeg|jpg|webp|gif|avif);base64,[a-zA-Z0-9+/=]+$/i.test(input)) {
     return input;
   }
   try {
@@ -84,8 +85,6 @@ export function buildStandaloneHtml(proposal: GeneratedSiteProposal): string {
       hours: proposal.place.hours,
       website: proposal.place.website,
       country: proposal.place.country,
-      latitude: proposal.place.latitude,
-      longitude: proposal.place.longitude,
       photos: safeGallery,
     });
   }

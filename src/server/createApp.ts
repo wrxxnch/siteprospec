@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
@@ -10,40 +12,59 @@ import type {
   ProspectHistoryEvent,
   ProspectPreview,
   UserRole,
-} from '../types.ts';
-import type { HtmlTemplateExample, GeneratedSiteProposal } from '../types/siteprospec.ts';
-import { buildStandaloneHtml } from '../services/htmlExporter.ts';
+} from '../types.js';
+import type {
+  ApiConfigState,
+  HtmlTemplateExample,
+  GeneratedSiteProposal,
+  PaletteColors,
+} from '../types/siteprospec.js';
+import { DEFAULT_HTML_EXAMPLES } from '../services/customHtmlTemplate.js';
+import { buildStandaloneHtml } from '../services/htmlExporter.js';
 
 const FIREBASE_PROJECT_ID = 'gen-lang-client-0681008616';
-const FIRESTORE_BASE_URL = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents`;
+const FIREBASE_RTDB_URL = 'https://gen-lang-client-0681008616-default-rtdb.firebaseio.com';
 const ROOT_ADMIN_EMAILS = [
   'jeanpierreowner@gmail.com',
   'mrplayboyhacker@gmail.com',
 ];
+const DEFAULT_ADMIN_EMAILS = ['bobbocao7@gmail.com'];
 
 const PUBLIC_PREVIEWS_COL = 'siteprospec_public_previews';
 const ALLOWED_USERS_COL = 'siteprospec_allowed_users';
 const PROSPECTS_COL = 'siteprospec_prospects';
 const HISTORY_COL = 'siteprospec_history';
 const HTML_EXAMPLES_COL = 'siteprospec_html_examples';
+const USER_CONFIGS_COL = 'siteprospec_user_configs';
 
 const VALID_TOKEN_RE = /^[a-zA-Z0-9_-]{6,32}$/;
 const MAX_TEMP_PREVIEWS = 250;
 const MAX_HTML_LENGTH = 3_000_000;
 const IS_VERCEL = Boolean(process.env.VERCEL);
-const FS_REST_TIMEOUT_MS = 1200;
-const MAX_FIRESTORE_DOC_BYTES = 850_000;
+const RTDB_REST_TIMEOUT_MS = 1800;
+const MAX_RTDB_DOC_BYTES = 4_000_000;
+const DEFAULT_OR_TEXT_MODEL = 'openai/gpt-4o-mini';
+const DEFAULT_OR_IMAGE_MODEL = 'bytedance-seed/seedream-4.5';
 
 const DATA_DIR = process.env.VERCEL
   ? path.join(os.tmpdir(), 'siteprospec-data')
   : path.resolve(process.cwd(), 'data');
 const STORE_PATH = path.join(DATA_DIR, 'siteprospec-store.json');
 
+interface EncryptedApiConfigEnvelope {
+  v: 1;
+  iv: string;
+  tag: string;
+  data: string;
+  updatedAt: number;
+}
+
 interface StoreData {
   allowedUsers: AllowedUser[];
   prospects: ProspectPreview[];
   history: ProspectHistoryEvent[];
   htmlExamples: HtmlTemplateExample[];
+  userApiConfigs: Record<string, EncryptedApiConfigEnvelope>;
 }
 
 function normalizeEmail(email: string | undefined | null): string {
@@ -54,8 +75,30 @@ function isRootAdmin(email: string): boolean {
   return ROOT_ADMIN_EMAILS.includes(normalizeEmail(email));
 }
 
+function isDefaultAdmin(email: string): boolean {
+  return DEFAULT_ADMIN_EMAILS.includes(normalizeEmail(email));
+}
+
 function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+
+function seedDefaultAdmins(list: AllowedUser[]): AllowedUser[] {
+  const result = [...list];
+  for (const adminEmail of DEFAULT_ADMIN_EMAILS) {
+    const normalized = normalizeEmail(adminEmail);
+    if (!result.some((u) => normalizeEmail(u.email) === normalized)) {
+      result.push({
+        email: normalized,
+        role: 'admin',
+        active: true,
+        addedBy: ROOT_ADMIN_EMAILS[0],
+        addedAt: 1733700000000,
+        note: 'Administrador padrão',
+      });
+    }
+  }
+  return result;
 }
 
 function ensureStore(): StoreData {
@@ -65,24 +108,40 @@ function ensureStore(): StoreData {
     }
     if (!fs.existsSync(STORE_PATH)) {
       const initial: StoreData = {
-        allowedUsers: [],
+        allowedUsers: seedDefaultAdmins([]),
         prospects: [],
         history: [],
         htmlExamples: [],
+        userApiConfigs: {},
       };
       fs.writeFileSync(STORE_PATH, JSON.stringify(initial, null, 2), 'utf8');
       return initial;
     }
     const raw = fs.readFileSync(STORE_PATH, 'utf8');
     const parsed = JSON.parse(raw) as Partial<StoreData>;
+    const allowedUsers = seedDefaultAdmins(
+      Array.isArray(parsed.allowedUsers) ? parsed.allowedUsers : []
+    );
     return {
-      allowedUsers: Array.isArray(parsed.allowedUsers) ? parsed.allowedUsers : [],
+      allowedUsers,
       prospects: Array.isArray(parsed.prospects) ? parsed.prospects : [],
       history: Array.isArray(parsed.history) ? parsed.history : [],
       htmlExamples: Array.isArray(parsed.htmlExamples) ? parsed.htmlExamples : [],
+      userApiConfigs:
+        parsed.userApiConfigs &&
+        typeof parsed.userApiConfigs === 'object' &&
+        !Array.isArray(parsed.userApiConfigs)
+          ? (parsed.userApiConfigs as Record<string, EncryptedApiConfigEnvelope>)
+          : {},
     };
   } catch {
-    return { allowedUsers: [], prospects: [], history: [], htmlExamples: [] };
+    return {
+      allowedUsers: seedDefaultAdmins([]),
+      prospects: [],
+      history: [],
+      htmlExamples: [],
+      userApiConfigs: {},
+    };
   }
 }
 
@@ -99,218 +158,239 @@ function saveStore(): void {
   }
 }
 
-// --- Firestore REST helpers for stateless synchronization ---
-type FirestoreValue =
-  | { nullValue: null }
-  | { booleanValue: boolean }
-  | { integerValue: string }
-  | { doubleValue: number }
-  | { stringValue: string }
-  | { arrayValue: { values?: FirestoreValue[] } }
-  | { mapValue: { fields?: Record<string, FirestoreValue> } };
+function sanitizeKeyValue(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/[\u200B-\u200D\uFEFF\r\n]/g, '')
+    .trim()
+    .replace(/^["']|["']$/g, '')
+    .replace(/^Bearer\s+/i, '')
+    .trim()
+    .slice(0, 512);
+}
 
-function toFirestoreValue(val: unknown): FirestoreValue {
-  if (val === null || val === undefined) {
-    return { nullValue: null };
+function sanitizeApiConfigPayload(raw: unknown): ApiConfigState {
+  const input =
+    raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+  const provider =
+    input.provider === 'openrouter'
+      ? 'openrouter'
+      : input.provider === 'manus'
+        ? 'manus'
+        : 'gemini';
+  return {
+    provider,
+    geminiKey: sanitizeKeyValue(input.geminiKey),
+    openrouterKey: sanitizeKeyValue(input.openrouterKey),
+    openrouterTextModel:
+      typeof input.openrouterTextModel === 'string' && input.openrouterTextModel.trim()
+        ? input.openrouterTextModel.trim().slice(0, 120)
+        : DEFAULT_OR_TEXT_MODEL,
+    openrouterImageModel:
+      typeof input.openrouterImageModel === 'string' && input.openrouterImageModel.trim()
+        ? input.openrouterImageModel.trim().slice(0, 120)
+        : DEFAULT_OR_IMAGE_MODEL,
+    manusKey: sanitizeKeyValue(input.manusKey),
+    searchApiKey: sanitizeKeyValue(input.searchApiKey),
+  };
+}
+
+function deriveUserConfigKey(email: string): Buffer {
+  const masterSecret =
+    process.env.SITEPROSPEC_KEYS_ENCRYPTION_SECRET?.trim() ||
+    `${FIREBASE_PROJECT_ID}:${FIREBASE_RTDB_URL}:siteprospec-user-keys-v1`;
+  return crypto
+    .createHash('sha256')
+    .update(`${masterSecret}:${normalizeEmail(email)}`)
+    .digest();
+}
+
+function encryptAccountApiConfig(
+  email: string,
+  config: ApiConfigState
+): EncryptedApiConfigEnvelope {
+  const key = deriveUserConfigKey(email);
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const plaintext = JSON.stringify(sanitizeApiConfigPayload(config));
+  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return {
+    v: 1,
+    iv: iv.toString('base64'),
+    tag: tag.toString('base64'),
+    data: encrypted.toString('base64'),
+    updatedAt: Date.now(),
+  };
+}
+
+function decryptAccountApiConfig(
+  email: string,
+  raw: unknown
+): { config: ApiConfigState; updatedAt: number } | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (
+    obj.v === 1 &&
+    typeof obj.iv === 'string' &&
+    typeof obj.tag === 'string' &&
+    typeof obj.data === 'string'
+  ) {
+    try {
+      const key = deriveUserConfigKey(email);
+      const decipher = crypto.createDecipheriv(
+        'aes-256-gcm',
+        key,
+        Buffer.from(obj.iv, 'base64')
+      );
+      decipher.setAuthTag(Buffer.from(obj.tag, 'base64'));
+      const decrypted = Buffer.concat([
+        decipher.update(Buffer.from(obj.data, 'base64')),
+        decipher.final(),
+      ]).toString('utf8');
+      const parsed = JSON.parse(decrypted) as unknown;
+      return {
+        config: sanitizeApiConfigPayload(parsed),
+        updatedAt: typeof obj.updatedAt === 'number' ? obj.updatedAt : Date.now(),
+      };
+    } catch {
+      return null;
+    }
   }
-  if (typeof val === 'boolean') {
-    return { booleanValue: val };
-  }
-  if (typeof val === 'number') {
-    if (!Number.isFinite(val)) return { integerValue: '0' };
-    return Number.isInteger(val)
-      ? { integerValue: String(val) }
-      : { doubleValue: val };
-  }
-  if (typeof val === 'string') {
-    return { stringValue: val };
-  }
-  if (Array.isArray(val)) {
-    return { arrayValue: { values: val.map((item) => toFirestoreValue(item)) } };
-  }
-  if (typeof val === 'object') {
+  if ('provider' in obj || 'geminiKey' in obj || 'searchApiKey' in obj) {
     return {
-      mapValue: {
-        fields: toFirestoreFields(val as Record<string, unknown>),
-      },
+      config: sanitizeApiConfigPayload(obj),
+      updatedAt: typeof obj.updatedAt === 'number' ? obj.updatedAt : 0,
     };
   }
-  return { stringValue: String(val) };
+  return null;
 }
 
-function toFirestoreFields(obj: Record<string, unknown>): Record<string, FirestoreValue> {
-  const fields: Record<string, FirestoreValue> = {};
-  for (const [k, v] of Object.entries(obj)) {
-    if (v === undefined) continue;
-    fields[k] = toFirestoreValue(v);
-  }
-  return fields;
+// --- Firebase Realtime Database REST helpers for stateless synchronization ---
+function emailToDbKey(email: string): string {
+  return Buffer.from(normalizeEmail(email), 'utf8').toString('base64url');
 }
 
-function fromFirestoreValue(val: FirestoreValue | undefined): unknown {
-  if (!val || typeof val !== 'object') return undefined;
-  if ('nullValue' in val) return null;
-  if ('booleanValue' in val) return val.booleanValue;
-  if ('integerValue' in val) return Number(val.integerValue);
-  if ('doubleValue' in val) return Number(val.doubleValue);
-  if ('stringValue' in val) return val.stringValue;
-  if ('arrayValue' in val) {
-    return Array.isArray(val.arrayValue?.values)
-      ? val.arrayValue.values.map((v) => fromFirestoreValue(v))
-      : [];
-  }
-  if ('mapValue' in val) {
-    return fromFirestoreFields(val.mapValue?.fields);
-  }
-  return undefined;
+function isSafeSegment(value: string): boolean {
+  return /^[a-zA-Z0-9_-]{1,256}$/.test(value);
 }
 
-function fromFirestoreFields(
-  fields: Record<string, FirestoreValue> | undefined
-): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  if (!fields || typeof fields !== 'object') return out;
-  for (const [k, v] of Object.entries(fields)) {
-    const decoded = fromFirestoreValue(v);
-    if (decoded !== undefined) {
-      out[k] = decoded;
-    }
-  }
-  return out;
+let rtdbPermissionDenied = false;
+
+function getDatabaseWarning(): string | undefined {
+  return rtdbPermissionDenied
+    ? 'O Realtime Database recusou acesso (verifique as regras de segurança do banco no Firebase Console).'
+    : undefined;
 }
 
-let firestoreMissingUntil = 0;
-
-function isFirestoreKnownMissing(): boolean {
-  return Date.now() < firestoreMissingUntil;
+function rtdbUrl(pathSegments: string[], bearerToken?: string): string {
+  const safePath = pathSegments.map((seg) => encodeURIComponent(seg)).join('/');
+  const base = `${FIREBASE_RTDB_URL}/${safePath}.json`;
+  return bearerToken ? `${base}?auth=${encodeURIComponent(bearerToken)}` : base;
 }
 
-async function inspectFirestoreMissing(res: globalThis.Response): Promise<void> {
-  if (res.status === 404) {
-    const text = await res.text().catch(() => '');
-    if (text.includes('does not exist') || text.includes('NOT_FOUND')) {
-      firestoreMissingUntil = Date.now() + 60_000;
-    }
-  }
-}
-
-async function fsRestGetDoc<T>(
+async function rtdbGetDoc<T>(
   collectionName: string,
   docId: string,
   bearerToken?: string
 ): Promise<T | null> {
-  if (isFirestoreKnownMissing()) return null;
+  if (!isSafeSegment(collectionName) || !isSafeSegment(docId)) return null;
   try {
-    const headers: Record<string, string> = { Accept: 'application/json' };
-    if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
-    const res = await fetch(
-      `${FIRESTORE_BASE_URL}/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`,
-      { headers, signal: AbortSignal.timeout(FS_REST_TIMEOUT_MS) }
-    );
-    if (!res.ok) {
-      await inspectFirestoreMissing(res);
+    const res = await fetch(rtdbUrl([collectionName, docId], bearerToken), {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(RTDB_REST_TIMEOUT_MS),
+    });
+    if (res.status === 401 || res.status === 403) {
+      rtdbPermissionDenied = true;
       return null;
     }
-    firestoreMissingUntil = 0;
-    const json = (await res.json()) as { fields?: Record<string, FirestoreValue> };
-    if (!json.fields) return null;
-    return fromFirestoreFields(json.fields) as T;
+    if (!res.ok) return null;
+    rtdbPermissionDenied = false;
+    const json = (await res.json()) as T | null;
+    if (!json || typeof json !== 'object') return null;
+    return json;
   } catch {
     return null;
   }
 }
 
-async function fsRestSetDoc(
+async function rtdbSetDoc(
   collectionName: string,
   docId: string,
   data: object,
   bearerToken?: string
 ): Promise<boolean> {
-  if (isFirestoreKnownMissing()) return false;
+  if (!isSafeSegment(collectionName) || !isSafeSegment(docId)) return false;
   try {
-    const payloadStr = JSON.stringify({
-      fields: toFirestoreFields(data as Record<string, unknown>),
+    const payloadStr = JSON.stringify(data);
+    if (Buffer.byteLength(payloadStr, 'utf8') > MAX_RTDB_DOC_BYTES) {
+      return false;
+    }
+    const res = await fetch(rtdbUrl([collectionName, docId], bearerToken), {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: payloadStr,
+      signal: AbortSignal.timeout(RTDB_REST_TIMEOUT_MS),
     });
-    if (Buffer.byteLength(payloadStr, 'utf8') > MAX_FIRESTORE_DOC_BYTES) {
+    if (res.status === 401 || res.status === 403) {
+      rtdbPermissionDenied = true;
       return false;
     }
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    };
-    if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
-    const res = await fetch(
-      `${FIRESTORE_BASE_URL}/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`,
-      {
-        method: 'PATCH',
-        headers,
-        body: payloadStr,
-        signal: AbortSignal.timeout(FS_REST_TIMEOUT_MS),
-      }
-    );
-    if (!res.ok) {
-      await inspectFirestoreMissing(res);
-      return false;
-    }
-    firestoreMissingUntil = 0;
+    if (!res.ok) return false;
+    rtdbPermissionDenied = false;
     return true;
   } catch {
     return false;
   }
 }
 
-async function fsRestDeleteDoc(
+async function rtdbDeleteDoc(
   collectionName: string,
   docId: string,
   bearerToken?: string
 ): Promise<boolean> {
-  if (isFirestoreKnownMissing()) return false;
+  if (!isSafeSegment(collectionName) || !isSafeSegment(docId)) return false;
   try {
-    const headers: Record<string, string> = {};
-    if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
-    const res = await fetch(
-      `${FIRESTORE_BASE_URL}/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`,
-      {
-        method: 'DELETE',
-        headers,
-        signal: AbortSignal.timeout(FS_REST_TIMEOUT_MS),
-      }
-    );
-    if (!res.ok) {
-      await inspectFirestoreMissing(res);
+    const res = await fetch(rtdbUrl([collectionName, docId], bearerToken), {
+      method: 'DELETE',
+      signal: AbortSignal.timeout(RTDB_REST_TIMEOUT_MS),
+    });
+    if (res.status === 401 || res.status === 403) {
+      rtdbPermissionDenied = true;
       return false;
     }
-    firestoreMissingUntil = 0;
+    if (!res.ok) return false;
+    rtdbPermissionDenied = false;
     return true;
   } catch {
     return false;
   }
 }
 
-async function fsRestListDocs<T>(
+async function rtdbListDocs<T>(
   collectionName: string,
   bearerToken?: string
 ): Promise<T[] | null> {
-  if (isFirestoreKnownMissing()) return null;
+  if (!isSafeSegment(collectionName)) return null;
   try {
-    const headers: Record<string, string> = { Accept: 'application/json' };
-    if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
-    const res = await fetch(
-      `${FIRESTORE_BASE_URL}/${encodeURIComponent(collectionName)}?pageSize=200`,
-      { headers, signal: AbortSignal.timeout(FS_REST_TIMEOUT_MS) }
-    );
-    if (!res.ok) {
-      await inspectFirestoreMissing(res);
+    const res = await fetch(rtdbUrl([collectionName], bearerToken), {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(RTDB_REST_TIMEOUT_MS),
+    });
+    if (res.status === 401 || res.status === 403) {
+      rtdbPermissionDenied = true;
       return null;
     }
-    firestoreMissingUntil = 0;
-    const json = (await res.json()) as {
-      documents?: Array<{ fields?: Record<string, FirestoreValue> }>;
-    };
-    if (!Array.isArray(json.documents)) return [];
-    return json.documents
-      .filter((d) => Boolean(d.fields))
-      .map((d) => fromFirestoreFields(d.fields) as T);
+    if (!res.ok) return null;
+    rtdbPermissionDenied = false;
+    const json = (await res.json()) as Record<string, T> | null;
+    if (!json || typeof json !== 'object') return [];
+    return Object.values(json).filter((item): item is T => Boolean(item));
   } catch {
     return null;
   }
@@ -318,7 +398,7 @@ async function fsRestListDocs<T>(
 
 function mirrorTasks(tasks: Array<Promise<unknown>>): Promise<void> {
   if (!IS_VERCEL) {
-    // Persistent Express server responds immediately while syncing Firestore asynchronously
+    // Persistent Express server responds immediately while syncing RTDB asynchronously
     void Promise.allSettled(tasks);
     return Promise.resolve();
   }
@@ -448,12 +528,11 @@ async function syncAllowedUsersFromFirestoreIfNeeded(
   rawToken: string,
   force = false
 ): Promise<void> {
-  if (isFirestoreKnownMissing()) return;
   const now = Date.now();
   if (!force && now - lastAllowedSyncAt < SYNC_CACHE_TTL_MS) {
     return;
   }
-  const remoteUsers = await fsRestListDocs<AllowedUser>(ALLOWED_USERS_COL, rawToken);
+  const remoteUsers = await rtdbListDocs<AllowedUser>(ALLOWED_USERS_COL, rawToken);
   lastAllowedSyncAt = Date.now();
   if (!remoteUsers) return;
   for (const incoming of remoteUsers) {
@@ -482,12 +561,12 @@ async function resolveUserAccessWithFirestore(
   rawToken: string
 ): Promise<{ authorized: boolean; role: UserRole }> {
   let access = resolveUserRole(email);
-  if (access.authorized || isFirestoreKnownMissing()) {
+  if (access.authorized) {
     return access;
   }
-  const directDoc = await fsRestGetDoc<AllowedUser>(
+  const directDoc = await rtdbGetDoc<AllowedUser>(
     ALLOWED_USERS_COL,
-    normalizeEmail(email),
+    emailToDbKey(email),
     rawToken
   );
   if (directDoc && directDoc.email) {
@@ -616,7 +695,7 @@ async function resolvePublicPreviewByToken(
   const local = store.prospects.find((p) => p.token === token);
   if (local) return local;
 
-  const remote = await fsRestGetDoc<ProspectPreview>(PUBLIC_PREVIEWS_COL, token);
+  const remote = await rtdbGetDoc<ProspectPreview>(PUBLIC_PREVIEWS_COL, token);
   if (remote && remote.token === token && remote.htmlContent) {
     store.prospects.unshift(remote);
     saveStore();
@@ -636,9 +715,7 @@ function appendHistoryEvent(
   };
   store.history.unshift(full);
   saveStore();
-  if (bearerToken) {
-    void fsRestSetDoc(HISTORY_COL, full.id, full, bearerToken);
-  }
+  void rtdbSetDoc(HISTORY_COL, full.id, full, bearerToken);
   return full;
 }
 
@@ -667,8 +744,6 @@ function getGenAIClient(): GoogleGenAI | null {
 }
 
 export function createApiApp(): express.Express {
-  // Pre-warm Firebase x509 public certificates so the very first Google sign-in verifies immediately
-  void getFirebaseCerts().catch(() => undefined);
   purgeExpiredTemporaryPreviews();
 
   const app = express();
@@ -709,14 +784,98 @@ export function createApiApp(): express.Express {
       if (changed) saveStore();
     }
 
+    if (user.authorized && isDefaultAdmin(user.email)) {
+      const defaultEntry = store.allowedUsers.find(
+        (u) => normalizeEmail(u.email) === normalizeEmail(user.email)
+      );
+      if (defaultEntry) {
+        const mirrorTask = rtdbSetDoc(
+          ALLOWED_USERS_COL,
+          emailToDbKey(user.email),
+          defaultEntry,
+          user.rawToken
+        );
+        if (IS_VERCEL) await mirrorTask;
+        else void mirrorTask;
+      }
+    }
+
     const updatedAccess = resolveUserRole(user.email);
     res.json({
       authorized: updatedAccess.authorized,
       role: updatedAccess.role,
       allowedUsers: updatedAccess.authorized ? store.allowedUsers : [],
-      firestoreMissing: isFirestoreKnownMissing(),
+      databaseWarning: getDatabaseWarning(),
     });
   });
+
+  // Per-account encrypted API key configuration
+  app.get(
+    '/api/account/api-config',
+    requireAuthToken,
+    requireAuthorized,
+    async (req: AuthedRequest, res: Response) => {
+      const email = req.authUser!.email;
+      const remoteDoc = await rtdbGetDoc<unknown>(
+        USER_CONFIGS_COL,
+        emailToDbKey(email),
+        req.authUser!.rawToken
+      );
+      const fromRemote = remoteDoc ? decryptAccountApiConfig(email, remoteDoc) : null;
+      const localEnvelope = store.userApiConfigs[email];
+      const fromLocal = localEnvelope
+        ? decryptAccountApiConfig(email, localEnvelope)
+        : null;
+
+      let chosen = fromRemote;
+      if (fromLocal && (!chosen || fromLocal.updatedAt >= chosen.updatedAt)) {
+        chosen = fromLocal;
+      } else if (fromRemote && remoteDoc) {
+        const envelope = remoteDoc as EncryptedApiConfigEnvelope;
+        if (envelope.v === 1) {
+          store.userApiConfigs[email] = envelope;
+          saveStore();
+        }
+      }
+
+      if (!chosen) {
+        res.json({ config: null, updatedAt: 0 });
+        return;
+      }
+
+      res.json({
+        config: chosen.config,
+        updatedAt: chosen.updatedAt,
+      });
+    }
+  );
+
+  app.put(
+    '/api/account/api-config',
+    requireAuthToken,
+    requireAuthorized,
+    async (req: AuthedRequest, res: Response) => {
+      const email = req.authUser!.email;
+      const sanitized = sanitizeApiConfigPayload(req.body?.config ?? req.body);
+      const envelope = encryptAccountApiConfig(email, sanitized);
+      store.userApiConfigs[email] = envelope;
+      saveStore();
+
+      await mirrorTasks([
+        rtdbSetDoc(
+          USER_CONFIGS_COL,
+          emailToDbKey(email),
+          envelope,
+          req.authUser!.rawToken
+        ),
+      ]);
+
+      res.json({
+        config: sanitized,
+        updatedAt: envelope.updatedAt,
+      });
+    }
+  );
 
   // Access control management (Admin / Root Admin only)
   app.get(
@@ -731,7 +890,7 @@ export function createApiApp(): express.Express {
       }
       res.json({
         allowedUsers: [...store.allowedUsers].sort((a, b) => b.addedAt - a.addedAt),
-        firestoreMissing: isFirestoreKnownMissing(),
+        databaseWarning: getDatabaseWarning(),
       });
     }
   );
@@ -773,12 +932,17 @@ export function createApiApp(): express.Express {
       }
       saveStore();
       await mirrorTasks([
-        fsRestSetDoc(ALLOWED_USERS_COL, email, record, req.authUser!.rawToken),
+        rtdbSetDoc(
+          ALLOWED_USERS_COL,
+          emailToDbKey(email),
+          record,
+          req.authUser!.rawToken
+        ),
       ]);
 
       res.json({
         allowedUsers: [...store.allowedUsers].sort((a, b) => b.addedAt - a.addedAt),
-        firestoreMissing: isFirestoreKnownMissing(),
+        databaseWarning: getDatabaseWarning(),
       });
     }
   );
@@ -810,7 +974,12 @@ export function createApiApp(): express.Express {
       user.active = Boolean(req.body?.active);
       saveStore();
       await mirrorTasks([
-        fsRestSetDoc(ALLOWED_USERS_COL, targetEmail, user, req.authUser!.rawToken),
+        rtdbSetDoc(
+          ALLOWED_USERS_COL,
+          emailToDbKey(targetEmail),
+          user,
+          req.authUser!.rawToken
+        ),
       ]);
 
       res.json({
@@ -838,7 +1007,11 @@ export function createApiApp(): express.Express {
       );
       saveStore();
       await mirrorTasks([
-        fsRestDeleteDoc(ALLOWED_USERS_COL, targetEmail, req.authUser!.rawToken),
+        rtdbDeleteDoc(
+          ALLOWED_USERS_COL,
+          emailToDbKey(targetEmail),
+          req.authUser!.rawToken
+        ),
       ]);
 
       res.json({
@@ -849,13 +1022,16 @@ export function createApiApp(): express.Express {
 
   app.get('/api/html-examples', async (_req: Request, res: Response) => {
     if (store.htmlExamples.length === 0) {
-      const remoteExamples = await fsRestListDocs<HtmlTemplateExample>(HTML_EXAMPLES_COL);
+      const remoteExamples = await rtdbListDocs<HtmlTemplateExample>(HTML_EXAMPLES_COL);
       if (remoteExamples && remoteExamples.length > 0) {
         store.htmlExamples = remoteExamples;
         saveStore();
       }
     }
-    res.json({ examples: store.htmlExamples });
+    res.json({
+      examples:
+        store.htmlExamples.length > 0 ? store.htmlExamples : DEFAULT_HTML_EXAMPLES,
+    });
   });
 
   app.put(
@@ -913,7 +1089,7 @@ export function createApiApp(): express.Express {
       saveStore();
       await Promise.all(
         examples.map((ex) =>
-          fsRestSetDoc(HTML_EXAMPLES_COL, ex.id, ex, req.authUser!.rawToken)
+          rtdbSetDoc(HTML_EXAMPLES_COL, ex.id, ex, req.authUser!.rawToken)
         )
       );
       res.json({ examples: store.htmlExamples });
@@ -1039,10 +1215,10 @@ Além do HTML, gere:
       const now = Date.now();
       let remoteProspects: ProspectPreview[] | null = null;
       let remoteHistory: ProspectHistoryEvent[] | null = null;
-      if (IS_VERCEL && now - lastProspectsSyncAt >= SYNC_CACHE_TTL_MS) {
+      if (now - lastProspectsSyncAt >= SYNC_CACHE_TTL_MS) {
         [remoteProspects, remoteHistory] = await Promise.all([
-          fsRestListDocs<ProspectPreview>(PROSPECTS_COL, req.authUser!.rawToken),
-          fsRestListDocs<ProspectHistoryEvent>(HISTORY_COL, req.authUser!.rawToken),
+          rtdbListDocs<ProspectPreview>(PROSPECTS_COL, req.authUser!.rawToken),
+          rtdbListDocs<ProspectHistoryEvent>(HISTORY_COL, req.authUser!.rawToken),
         ]);
         lastProspectsSyncAt = Date.now();
       }
@@ -1147,8 +1323,8 @@ Além do HTML, gere:
       );
 
       await mirrorTasks([
-        fsRestSetDoc(PROSPECTS_COL, prospect.id, prospect, req.authUser!.rawToken),
-        fsRestSetDoc(PUBLIC_PREVIEWS_COL, prospect.token, prospect, req.authUser!.rawToken),
+        rtdbSetDoc(PROSPECTS_COL, prospect.id, prospect, req.authUser!.rawToken),
+        rtdbSetDoc(PUBLIC_PREVIEWS_COL, prospect.token, prospect, req.authUser!.rawToken),
       ]);
 
       res.status(201).json({ prospect, event });
@@ -1219,8 +1395,8 @@ Além do HTML, gere:
       saveStore();
 
       await mirrorTasks([
-        fsRestSetDoc(PUBLIC_PREVIEWS_COL, token, prospect, req.authUser!.rawToken),
-        fsRestSetDoc(PROSPECTS_COL, prospect.id, prospect, req.authUser!.rawToken),
+        rtdbSetDoc(PUBLIC_PREVIEWS_COL, token, prospect, req.authUser!.rawToken),
+        rtdbSetDoc(PROSPECTS_COL, prospect.id, prospect, req.authUser!.rawToken),
       ]);
 
       const event = appendHistoryEvent(
@@ -1264,11 +1440,11 @@ Além do HTML, gere:
       if (prospect.temporary) {
         store.prospects = store.prospects.filter((p) => p.token !== token);
         await mirrorTasks([
-          fsRestDeleteDoc(PUBLIC_PREVIEWS_COL, token, req.authUser!.rawToken),
+          rtdbDeleteDoc(PUBLIC_PREVIEWS_COL, token, req.authUser!.rawToken),
         ]);
       } else {
         await mirrorTasks([
-          fsRestSetDoc(PUBLIC_PREVIEWS_COL, token, snapshot, req.authUser!.rawToken),
+          rtdbSetDoc(PUBLIC_PREVIEWS_COL, token, snapshot, req.authUser!.rawToken),
         ]);
       }
       saveStore();
@@ -1408,7 +1584,7 @@ Além do HTML, gere:
 
     let event: ProspectHistoryEvent | null = null;
     const syncTasks: Array<Promise<unknown>> = [
-      fsRestSetDoc(PUBLIC_PREVIEWS_COL, prospect.token, prospect, authUser?.rawToken),
+      rtdbSetDoc(PUBLIC_PREVIEWS_COL, prospect.token, prospect, authUser?.rawToken),
     ];
 
     if (authUser?.authorized) {
@@ -1424,7 +1600,7 @@ Além do HTML, gere:
         authUser.rawToken
       );
       syncTasks.push(
-        fsRestSetDoc(PROSPECTS_COL, prospect.id, prospect, authUser.rawToken)
+        rtdbSetDoc(PROSPECTS_COL, prospect.id, prospect, authUser.rawToken)
       );
     }
 
@@ -1466,7 +1642,7 @@ Além do HTML, gere:
       syncPreviewStatus(prospect);
       if (prospect.temporary) {
         store.prospects = store.prospects.filter((p) => p.token !== token);
-        void fsRestDeleteDoc(PUBLIC_PREVIEWS_COL, token);
+        void rtdbDeleteDoc(PUBLIC_PREVIEWS_COL, token);
       }
       saveStore();
       res.status(410).json({
@@ -1499,6 +1675,10 @@ Além do HTML, gere:
         description: `Cliente abriu o link da prévia (${prospect.viewCount}ª visualização).`,
         actorEmail: 'cliente-externo',
       });
+      void mirrorTasks([
+        rtdbSetDoc(PUBLIC_PREVIEWS_COL, prospect.token, prospect),
+        rtdbSetDoc(PROSPECTS_COL, prospect.id, prospect),
+      ]);
     }
 
     res.json({
@@ -1534,7 +1714,7 @@ Além do HTML, gere:
     if (prospect.revoked || now >= prospect.expiresAt) {
       if (prospect.temporary) {
         store.prospects = store.prospects.filter((p) => p.token !== token);
-        void fsRestDeleteDoc(PUBLIC_PREVIEWS_COL, token);
+        void rtdbDeleteDoc(PUBLIC_PREVIEWS_COL, token);
         saveStore();
       }
       res
@@ -1563,6 +1743,10 @@ Além do HTML, gere:
         description: `Cliente abriu a prévia (${prospect.viewCount}ª visualização).`,
         actorEmail: 'cliente-externo',
       });
+      void mirrorTasks([
+        rtdbSetDoc(PUBLIC_PREVIEWS_COL, prospect.token, prospect),
+        rtdbSetDoc(PROSPECTS_COL, prospect.id, prospect),
+      ]);
     }
 
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -1610,6 +1794,10 @@ Além do HTML, gere:
           : 'Cliente clicou em Aprovar Projeto na prévia.',
         actorEmail: 'cliente-externo',
       });
+      await mirrorTasks([
+        rtdbSetDoc(PUBLIC_PREVIEWS_COL, prospect.token, prospect),
+        rtdbSetDoc(PROSPECTS_COL, prospect.id, prospect),
+      ]);
 
       res.json({ ok: true, status: prospect.status });
       return;
@@ -1707,6 +1895,353 @@ Além do HTML, gere:
     }
   });
 
+  // --- Brand dominant color extraction (SSRF-hardened website analyzer) ---
+  const isBlockedIpAddress = (rawIp: string): boolean => {
+    const ip = rawIp.trim().toLowerCase();
+    if (ip.startsWith('::ffff:')) {
+      return isBlockedIpAddress(ip.slice(7));
+    }
+    const kind = net.isIP(ip);
+    if (kind === 4) {
+      const octets = ip.split('.').map(Number);
+      if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+        return true;
+      }
+      const [a, b] = octets;
+      if (a === 0 || a === 10 || a === 127) return true;
+      if (a === 169 && b === 254) return true;
+      if (a === 172 && b >= 16 && b <= 31) return true;
+      if (a === 192 && b === 168) return true;
+      if (a === 100 && b >= 64 && b <= 127) return true;
+      if (a >= 224) return true;
+      return false;
+    }
+    if (kind === 6) {
+      if (ip === '::' || ip === '::1') return true;
+      const firstHextet = Number.parseInt(ip.split(':')[0] || '0', 16);
+      if ((firstHextet & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
+      if ((firstHextet & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+      if ((firstHextet & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+      return false;
+    }
+    return true;
+  };
+
+  const assertSafePublicUrl = async (rawUrl: string): Promise<URL> => {
+    const normalized = /^https?:\/\//i.test(rawUrl.trim())
+      ? rawUrl.trim()
+      : `https://${rawUrl.trim()}`;
+    const parsed = new URL(normalized);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error('Protocolo não permitido.');
+    }
+    if (parsed.username || parsed.password) {
+      throw new Error('URLs com credenciais não são permitidas.');
+    }
+    const hostname = parsed.hostname.toLowerCase().replace(/\.$/, '');
+    if (
+      !hostname ||
+      hostname === 'localhost' ||
+      hostname.endsWith('.localhost') ||
+      hostname.endsWith('.local') ||
+      hostname.endsWith('.internal') ||
+      hostname === 'metadata.google.internal' ||
+      hostname === 'metadata'
+    ) {
+      throw new Error('Destino de rede local ou interno não permitido.');
+    }
+    if (net.isIP(hostname)) {
+      if (isBlockedIpAddress(hostname)) {
+        throw new Error('Endereço IP privado ou reservado não permitido.');
+      }
+      return parsed;
+    }
+    const records = await dns.lookup(hostname, { all: true });
+    if (!records.length || records.some((r) => isBlockedIpAddress(r.address))) {
+      throw new Error('O endereço resolvido aponta para rede privada ou reservada.');
+    }
+    return parsed;
+  };
+
+  const fetchSafePublicText = async (
+    initialUrl: string,
+    maxBytes: number,
+    maxRedirects = 2
+  ): Promise<{ text: string; contentType: string; finalUrl: string } | null> => {
+    let currentUrl = await assertSafePublicUrl(initialUrl);
+    for (let hop = 0; hop <= maxRedirects; hop += 1) {
+      const resp = await fetch(currentUrl.toString(), {
+        method: 'GET',
+        redirect: 'manual',
+        headers: {
+          Accept: 'text/html,text/css,application/xhtml+xml;q=0.9,*/*;q=0.5',
+          'User-Agent': 'SiteProspecBot/1.0 (+https://siteprospec.app)',
+        },
+        signal: AbortSignal.timeout(4500),
+      });
+
+      if (resp.status >= 300 && resp.status < 400) {
+        const location = resp.headers.get('location');
+        if (!location || hop === maxRedirects) return null;
+        const nextCandidate = new URL(location, currentUrl.toString()).toString();
+        currentUrl = await assertSafePublicUrl(nextCandidate);
+        continue;
+      }
+
+      if (!resp.ok) return null;
+      const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+      if (
+        !contentType.includes('text/html') &&
+        !contentType.includes('text/css') &&
+        !contentType.includes('application/xhtml+xml')
+      ) {
+        return null;
+      }
+
+      const reader = resp.body?.getReader();
+      if (!reader) {
+        const text = (await resp.text()).slice(0, maxBytes);
+        return { text, contentType, finalUrl: currentUrl.toString() };
+      }
+
+      const chunks: Buffer[] = [];
+      let total = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          const remaining = maxBytes - total;
+          if (remaining <= 0) break;
+          chunks.push(Buffer.from(value.subarray(0, remaining)));
+          total += Math.min(value.length, remaining);
+          if (total >= maxBytes) {
+            await reader.cancel().catch(() => undefined);
+            break;
+          }
+        }
+      }
+      return {
+        text: Buffer.concat(chunks).toString('utf8'),
+        contentType,
+        finalUrl: currentUrl.toString(),
+      };
+    }
+    return null;
+  };
+
+  const toHexByte = (n: number) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0');
+  const rgbToHex = (r: number, g: number, b: number) => `#${toHexByte(r)}${toHexByte(g)}${toHexByte(b)}`.toUpperCase();
+  const hexToRgb = (hex: string): [number, number, number] | null => {
+    let h = hex.replace('#', '').trim();
+    if (h.length === 3) h = h.split('').map((c) => c + c).join('');
+    if (!/^[0-9a-fA-F]{6}$/.test(h)) return null;
+    return [
+      Number.parseInt(h.slice(0, 2), 16),
+      Number.parseInt(h.slice(2, 4), 16),
+      Number.parseInt(h.slice(4, 6), 16),
+    ];
+  };
+  const rgbToHsl = (r: number, g: number, b: number): [number, number, number] => {
+    const rn = r / 255;
+    const gn = g / 255;
+    const bn = b / 255;
+    const max = Math.max(rn, gn, bn);
+    const min = Math.min(rn, gn, bn);
+    const l = (max + min) / 2;
+    if (max === min) return [0, 0, l];
+    const d = max - min;
+    const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    let h = 0;
+    if (max === rn) h = (gn - bn) / d + (gn < bn ? 6 : 0);
+    else if (max === gn) h = (bn - rn) / d + 2;
+    else h = (rn - gn) / d + 4;
+    return [h / 6, s, l];
+  };
+  const hslToHex = (h: number, s: number, l: number): string => {
+    const hue2rgb = (p: number, q: number, t: number) => {
+      let tt = t;
+      if (tt < 0) tt += 1;
+      if (tt > 1) tt -= 1;
+      if (tt < 1 / 6) return p + (q - p) * 6 * tt;
+      if (tt < 1 / 2) return q;
+      if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
+      return p;
+    };
+    const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+    const p = 2 * l - q;
+    return rgbToHex(
+      hue2rgb(p, q, h + 1 / 3) * 255,
+      hue2rgb(p, q, h) * 255,
+      hue2rgb(p, q, h - 1 / 3) * 255
+    );
+  };
+
+  const extractPaletteFromText = (sourceText: string, baseWeight = 1): Map<string, number> => {
+    const weights = new Map<string, number>();
+    const addColor = (hex: string, weight: number) => {
+      const rgb = hexToRgb(hex);
+      if (!rgb) return;
+      const canonical = rgbToHex(rgb[0], rgb[1], rgb[2]);
+      weights.set(canonical, (weights.get(canonical) ?? 0) + weight);
+    };
+
+    const metaThemeRe = /<meta[^>]+name=["'](?:theme-color|msapplication-TileColor)["'][^>]+content=["']([^"']+)["']/gi;
+    for (const m of sourceText.matchAll(metaThemeRe)) {
+      if (m[1]?.trim().startsWith('#')) addColor(m[1], 18 * baseWeight);
+    }
+
+    const cssVarRe = /--([a-z0-9_-]*(?:primary|brand|accent|main|theme|secondary|highlight)[a-z0-9_-]*)\s*:\s*(#[0-9a-fA-F]{3,6})\b/gi;
+    for (const m of sourceText.matchAll(cssVarRe)) {
+      addColor(m[2], 12 * baseWeight);
+    }
+
+    const hexRe = /#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b/g;
+    let hexCount = 0;
+    for (const m of sourceText.matchAll(hexRe)) {
+      addColor(m[0], 1 * baseWeight);
+      hexCount += 1;
+      if (hexCount >= 500) break;
+    }
+
+    const rgbRe = /rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*[,/]\s*[\d.]+%?)?\s*\)/gi;
+    let rgbCount = 0;
+    for (const m of sourceText.matchAll(rgbRe)) {
+      addColor(rgbToHex(Number(m[1]), Number(m[2]), Number(m[3])), 1 * baseWeight);
+      rgbCount += 1;
+      if (rgbCount >= 300) break;
+    }
+
+    return weights;
+  };
+
+  const buildBrandPaletteFromScores = (scoreMap: Map<string, number>): (PaletteColors & { swatches: string[] }) | null => {
+    const clusters: Array<{ hex: string; rgb: [number, number, number]; score: number; sat: number; lum: number; hue: number }> = [];
+    for (const [hex, score] of scoreMap.entries()) {
+      const rgb = hexToRgb(hex);
+      if (!rgb) continue;
+      const [hue, sat, lum] = rgbToHsl(rgb[0], rgb[1], rgb[2]);
+      if (lum > 0.95 || lum < 0.04) continue;
+      const existing = clusters.find(
+        (c) => Math.hypot(c.rgb[0] - rgb[0], c.rgb[1] - rgb[1], c.rgb[2] - rgb[2]) < 34
+      );
+      if (existing) {
+        existing.score += score;
+        if (sat > existing.sat && score >= 2) {
+          existing.hex = hex;
+          existing.rgb = rgb;
+          existing.sat = sat;
+          existing.lum = lum;
+          existing.hue = hue;
+        }
+      } else {
+        clusters.push({ hex, rgb, score, sat, lum, hue });
+      }
+    }
+
+    const vibrant = clusters
+      .filter((c) => c.sat >= 0.18 && c.lum >= 0.14 && c.lum <= 0.78)
+      .sort((a, b) => b.score * (1 + b.sat) - a.score * (1 + a.sat));
+
+    const darks = clusters
+      .filter((c) => c.lum < 0.35)
+      .sort((a, b) => b.score - a.score);
+
+    const primaryCluster = vibrant[0] || clusters.sort((a, b) => b.score - a.score)[0];
+    if (!primaryCluster) return null;
+
+    const secondCandidate =
+      vibrant.find(
+        (c) =>
+          Math.hypot(
+            c.rgb[0] - primaryCluster.rgb[0],
+            c.rgb[1] - primaryCluster.rgb[1],
+            c.rgb[2] - primaryCluster.rgb[2]
+          ) > 70 && c.lum < 0.45
+      ) || darks[0];
+
+    const primary = primaryCluster.hex;
+    const secondary = secondCandidate
+      ? secondCandidate.hex
+      : hslToHex(primaryCluster.hue, Math.min(0.45, primaryCluster.sat * 0.65), 0.16);
+    const tertiary = hslToHex(primaryCluster.hue, Math.min(0.55, Math.max(0.2, primaryCluster.sat * 0.5)), 0.94);
+
+    const swatches = [primary, secondary, tertiary, ...vibrant.slice(1, 5).map((c) => c.hex)].filter(
+      (hex, idx, arr) => arr.indexOf(hex) === idx
+    );
+
+    return { primary, secondary, tertiary, swatches: swatches.slice(0, 6) };
+  };
+
+  app.post('/api/prospect/brand-colors', async (req: Request, res: Response) => {
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    if (!rawUrl || rawUrl.length > 500) {
+      res.status(400).json({ error: 'URL do site inválida.' });
+      return;
+    }
+
+    try {
+      await assertSafePublicUrl(rawUrl);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'URL bloqueada por política de segurança.',
+      });
+      return;
+    }
+
+    try {
+      const htmlResult = await fetchSafePublicText(rawUrl, 512 * 1024, 2);
+      if (!htmlResult) {
+        res.status(422).json({ error: 'Não foi possível ler o HTML público deste site.' });
+        return;
+      }
+
+      const combinedScores = extractPaletteFromText(htmlResult.text, 1);
+
+      // If few chromatic colors were found inline, inspect first same-origin stylesheet safely
+      const preliminary = buildBrandPaletteFromScores(combinedScores);
+      if (!preliminary || combinedScores.size < 4) {
+        const cssHrefMatch = htmlResult.text.match(
+          /<link[^>]+rel=["'][^"']*stylesheet[^"']*["'][^>]+href=["']([^"']+)["']/i
+        );
+        if (cssHrefMatch?.[1]) {
+          try {
+            const cssUrl = new URL(cssHrefMatch[1], htmlResult.finalUrl);
+            const baseHost = new URL(htmlResult.finalUrl).hostname;
+            if (cssUrl.hostname === baseHost) {
+              const cssResult = await fetchSafePublicText(cssUrl.toString(), 256 * 1024, 1);
+              if (cssResult) {
+                const cssScores = extractPaletteFromText(cssResult.text, 1.2);
+                for (const [k, v] of cssScores.entries()) {
+                  combinedScores.set(k, (combinedScores.get(k) ?? 0) + v);
+                }
+              }
+            }
+          } catch {
+            // Non-fatal stylesheet fetch fallback
+          }
+        }
+      }
+
+      const palette = buildBrandPaletteFromScores(combinedScores);
+      if (!palette) {
+        res.json({ colors: null, swatches: [], source: 'website' });
+        return;
+      }
+
+      res.json({
+        colors: {
+          primary: palette.primary,
+          secondary: palette.secondary,
+          tertiary: palette.tertiary,
+        },
+        swatches: palette.swatches,
+        source: 'website',
+      });
+    } catch {
+      res.json({ colors: null, swatches: [], source: 'website' });
+    }
+  });
+
   // Safe OpenRouter proxy (hardcoded endpoints; key is forwarded but never persisted)
   for (const route of ['/chat/completions', '/images'] as const) {
     app.post(`/api/openrouter${route}`, async (req: Request, res: Response) => {
@@ -1765,6 +2300,24 @@ Além do HTML, gere:
     return bodyKey || headerKey || bearerKey;
   };
 
+  const sendUpstreamJson = (
+    res: Response,
+    status: number,
+    text: string,
+    fallbackMessage: string
+  ) => {
+    try {
+      const parsed = JSON.parse(text) as unknown;
+      res.status(status).json(parsed);
+    } catch {
+      res.status(status >= 400 ? status : 502).json({
+        error: {
+          message: text.trim().slice(0, 300) || fallbackMessage,
+        },
+      });
+    }
+  };
+
   app.post('/api/manus/task.create', async (req: Request, res: Response) => {
     const body =
       req.body && typeof req.body === 'object' && !Array.isArray(req.body)
@@ -1785,16 +2338,27 @@ Além do HTML, gere:
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          Accept: 'application/json',
           'x-manus-api-key': token,
         },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(20_000),
+        signal: AbortSignal.timeout(IS_VERCEL ? 9_000 : 20_000),
       });
       const text = await upstream.text();
-      res.status(upstream.status).type('application/json').send(text);
-    } catch {
-      res.status(502).json({
-        error: { message: 'Falha ao conectar com a API da Manus AI.' },
+      sendUpstreamJson(
+        res,
+        upstream.status,
+        text,
+        'Resposta inválida ao iniciar tarefa na Manus AI.'
+      );
+    } catch (err) {
+      const isTimeout = err instanceof Error && err.name === 'TimeoutError';
+      res.status(isTimeout ? 504 : 502).json({
+        error: {
+          message: isTimeout
+            ? 'Tempo limite ao iniciar tarefa na Manus AI. Tente novamente.'
+            : 'Falha ao conectar com a API da Manus AI.',
+        },
       });
     }
   });
@@ -1821,11 +2385,16 @@ Além do HTML, gere:
             Accept: 'application/json',
             'x-manus-api-key': token,
           },
-          signal: AbortSignal.timeout(15_000),
+          signal: AbortSignal.timeout(IS_VERCEL ? 8_500 : 15_000),
         }
       );
       const text = await upstream.text();
-      res.status(upstream.status).type('application/json').send(text);
+      sendUpstreamJson(
+        res,
+        upstream.status,
+        text,
+        'Resposta inválida ao consultar o status da tarefa na Manus AI.'
+      );
     } catch {
       res.status(502).json({
         error: { message: 'Falha ao consultar o status da tarefa na Manus AI.' },
@@ -1859,11 +2428,16 @@ Além do HTML, gere:
             Accept: 'application/json',
             'x-manus-api-key': token,
           },
-          signal: AbortSignal.timeout(15_000),
+          signal: AbortSignal.timeout(IS_VERCEL ? 8_500 : 15_000),
         }
       );
       const text = await upstream.text();
-      res.status(upstream.status).type('application/json').send(text);
+      sendUpstreamJson(
+        res,
+        upstream.status,
+        text,
+        'Resposta inválida ao buscar resposta da Manus AI.'
+      );
     } catch {
       res.status(502).json({
         error: { message: 'Falha ao buscar resposta da Manus AI.' },

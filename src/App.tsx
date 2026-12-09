@@ -9,18 +9,25 @@ import {
 } from 'firebase/auth';
 import { auth, googleProvider, normalizeEmail } from './lib/firebase';
 import {
-  loadProspectsAndHistory,
   listHtmlTemplateExamples,
+  loadAccountApiConfig,
+  loadProspectsAndHistory,
+  saveAccountApiConfig,
   saveHtmlTemplateExamples,
   verifyUserAccess,
 } from './lib/firestoreStore';
 import {
+  applyFullApiConfigToLocal,
   applyTheme,
+  clearAllLocalApiKeys,
   DEFAULT_TEMPLATES,
+  getDefaultApiConfig,
   loadApiConfig,
   loadCustomTemplates,
+  loadTemplateOverrides,
   loadTheme,
   saveCustomTemplates,
+  saveTemplateOverrides,
   type ThemeMode,
 } from './services/storage';
 import type {
@@ -80,6 +87,9 @@ function SiteProspecApp() {
   const [customTemplates, setCustomTemplates] = useState<SiteTemplate[]>(() =>
     loadCustomTemplates()
   );
+  const [templateOverrides, setTemplateOverrides] = useState<
+    Record<string, Omit<SiteTemplate, 'id' | 'isCustom' | 'createdAt'>>
+  >(() => loadTemplateOverrides());
   const [htmlExamples, setHtmlExamples] = useState<HtmlTemplateExample[]>([]);
   const [htmlExamplesLoading, setHtmlExamplesLoading] = useState(true);
   const [htmlExamplesError, setHtmlExamplesError] = useState<string | null>(null);
@@ -108,9 +118,19 @@ function SiteProspecApp() {
     };
   }, []);
 
-  const allTemplates = useMemo(
-    () => [...DEFAULT_TEMPLATES, ...customTemplates],
-    [customTemplates]
+  const allTemplates = useMemo(() => {
+    const mergedDefaults = DEFAULT_TEMPLATES.map((tpl) => {
+      const override = templateOverrides[tpl.id];
+      return override
+        ? { ...tpl, ...override, id: tpl.id, isCustom: false }
+        : tpl;
+    });
+    return [...mergedDefaults, ...customTemplates];
+  }, [templateOverrides, customTemplates]);
+
+  const overriddenDefaultIds = useMemo(
+    () => Object.keys(templateOverrides),
+    [templateOverrides]
   );
 
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>(
@@ -144,9 +164,40 @@ function SiteProspecApp() {
 
   const hydrateWorkspace = useCallback(async (activeSession: AuthSession) => {
     try {
-      const data = await loadProspectsAndHistory(activeSession.idToken);
+      const [data, remoteConfig] = await Promise.all([
+        loadProspectsAndHistory(activeSession.idToken),
+        loadAccountApiConfig(activeSession.idToken, activeSession.email),
+      ]);
       setProspects(data.prospects);
       setHistory(data.history);
+
+      const remoteHasKeys = Boolean(
+        remoteConfig &&
+          (remoteConfig.geminiKey ||
+            remoteConfig.openrouterKey ||
+            remoteConfig.manusKey ||
+            remoteConfig.searchApiKey)
+      );
+
+      if (remoteHasKeys && remoteConfig) {
+        const applied = applyFullApiConfigToLocal(remoteConfig);
+        setApiConfig(applied);
+      } else {
+        const localCurrent = loadApiConfig();
+        const localHasKeys = Boolean(
+          localCurrent.geminiKey ||
+            localCurrent.openrouterKey ||
+            localCurrent.manusKey ||
+            localCurrent.searchApiKey
+        );
+        if (localHasKeys) {
+          void saveAccountApiConfig(
+            activeSession.idToken,
+            activeSession.email,
+            localCurrent
+          );
+        }
+      }
     } catch {
       // keep existing state
     }
@@ -245,6 +296,8 @@ function SiteProspecApp() {
     setUnauthorizedEmail(null);
     setProspects([]);
     setHistory([]);
+    clearAllLocalApiKeys();
+    setApiConfig(getDefaultApiConfig());
   }
 
   async function handleRetryAccess() {
@@ -315,12 +368,47 @@ function SiteProspecApp() {
     handleSelectTemplate(created);
   }
 
+  function handleUpdateTemplate(
+    id: string,
+    updates: Omit<SiteTemplate, 'id' | 'isCustom' | 'createdAt'>
+  ) {
+    const isCustomTarget = customTemplates.some((t) => t.id === id);
+    if (isCustomTarget) {
+      const next = customTemplates.map((t) =>
+        t.id === id ? { ...t, ...updates } : t
+      );
+      setCustomTemplates(next);
+      saveCustomTemplates(next);
+    } else if (DEFAULT_TEMPLATES.some((t) => t.id === id)) {
+      const next = { ...templateOverrides, [id]: updates };
+      setTemplateOverrides(next);
+      saveTemplateOverrides(next);
+    }
+    if (selectedTemplateId === id) {
+      setSelectedLayout(updates.layout);
+      setColors({ ...updates.colors });
+    }
+  }
+
+  function handleResetDefaultTemplate(id: string) {
+    const base = DEFAULT_TEMPLATES.find((t) => t.id === id);
+    if (!base) return;
+    const next = { ...templateOverrides };
+    delete next[id];
+    setTemplateOverrides(next);
+    saveTemplateOverrides(next);
+    if (selectedTemplateId === id) {
+      setSelectedLayout(base.layout);
+      setColors({ ...base.colors });
+    }
+  }
+
   function handleDeleteCustomTemplate(id: string) {
     const next = customTemplates.filter((t) => t.id !== id);
     setCustomTemplates(next);
     saveCustomTemplates(next);
     if (selectedTemplateId === id) {
-      handleSelectTemplate(DEFAULT_TEMPLATES[0]);
+      handleSelectTemplate(allTemplates.find((t) => t.id === DEFAULT_TEMPLATES[0].id) || DEFAULT_TEMPLATES[0]);
     }
   }
 
@@ -332,6 +420,18 @@ function SiteProspecApp() {
     setHtmlExamples(saved);
     setHtmlExamplesError(null);
     return saved;
+  }
+
+  async function handlePersistApiConfigToAccount(
+    nextConfig: ApiConfigState
+  ): Promise<boolean> {
+    if (!session) return false;
+    const res = await saveAccountApiConfig(
+      session.idToken,
+      session.email,
+      nextConfig
+    );
+    return res.savedToAccount;
   }
 
   function openApiModalFor(section: 'maps' | 'ai', message: string) {
@@ -476,6 +576,7 @@ function SiteProspecApp() {
         ) : (
           <TemplatesTab
             templates={allTemplates}
+            overriddenDefaultIds={overriddenDefaultIds}
             htmlExamples={htmlExamples}
             htmlExamplesLoading={htmlExamplesLoading}
             htmlExamplesError={htmlExamplesError}
@@ -488,6 +589,8 @@ function SiteProspecApp() {
             onChangeLayout={handleChangeLayout}
             onChangeColor={handleChangeColor}
             onCreateCustomTemplate={handleCreateCustomTemplate}
+            onUpdateTemplate={handleUpdateTemplate}
+            onResetDefaultTemplate={handleResetDefaultTemplate}
             onDeleteCustomTemplate={handleDeleteCustomTemplate}
           />
         )}
@@ -503,7 +606,10 @@ function SiteProspecApp() {
               : apiConfig.provider === 'manus'
                 ? 'Manus AI'
                 : 'OpenRouter'}{' '}
-            · Chaves e tema salvos apenas neste navegador
+            ·{' '}
+            {session
+              ? `Chaves sincronizadas na conta ${session.email}`
+              : 'Chaves e tema salvos apenas neste navegador'}
           </span>
         </div>
       </footer>
@@ -513,6 +619,8 @@ function SiteProspecApp() {
         onClose={() => setApiModalOpen(false)}
         config={apiConfig}
         onConfigChange={setApiConfig}
+        accountEmail={session?.email ?? null}
+        onSaveToAccount={session ? handlePersistApiConfigToAccount : undefined}
         promptNotice={apiModalNotice}
         focusSection={apiModalFocus}
       />
@@ -540,6 +648,10 @@ function SiteProspecApp() {
           setHistory((prev) => [event, ...prev]);
         }}
         onEventLogged={(event) => setHistory((prev) => [event, ...prev])}
+        htmlExamples={htmlExamples}
+        htmlExamplesLoading={htmlExamplesLoading}
+        htmlExamplesError={htmlExamplesError}
+        onSaveHtmlExamples={handleSaveHtmlExamples}
       />
     </div>
   );

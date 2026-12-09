@@ -1,4 +1,4 @@
-import type { HistoryEventType, ProspectStatus, UserRole } from '../types';
+import type { HistoryEventType, ProspectStatus, UserRole } from '../types.js';
 
 export function formatCountdown(expiresAt: number, now: number): {
   expired: boolean;

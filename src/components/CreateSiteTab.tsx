@@ -15,12 +15,17 @@ import {
   Share2,
   Sparkles,
   Star,
+  X,
 } from 'lucide-react';
 import { createPublicTimedPreview } from '../lib/firestoreStore';
 import {
   generateFallbackImagesWithAI,
   generateLandingContentWithAI,
 } from '../services/aiGenerator';
+import {
+  extractBrandColorsForPlace,
+  type BrandColorExtractionResult,
+} from '../services/brandColors';
 import { buildStandaloneHtml } from '../services/htmlExporter';
 import { renderCustomHtmlTemplate } from '../services/customHtmlTemplate';
 import { parseGoogleMapsUrl } from '../services/mapsParser';
@@ -68,12 +73,16 @@ export function CreateSiteTab({
   const [analyzing, setAnalyzing] = useState(false);
   const [analyzeError, setAnalyzeError] = useState<string | null>(null);
   const [placeData, setPlaceData] = useState<MapsPlaceData | null>(null);
+  const [detectingBrandColors, setDetectingBrandColors] = useState(false);
+  const [brandColorsResult, setBrandColorsResult] =
+    useState<BrandColorExtractionResult | null>(null);
 
   const [creationMode, setCreationMode] = useState<CreationMode>('basico');
   const [firebaseSnippet, setFirebaseSnippet] = useState('');
   const [generatingSite, setGeneratingSite] = useState(false);
   const [generatingImages, setGeneratingImages] = useState(false);
   const [generateError, setGenerateError] = useState<string | null>(null);
+  const [imageFallbackNotice, setImageFallbackNotice] = useState<string | null>(null);
 
   const [proposal, setProposal] = useState<GeneratedSiteProposal | null>(null);
   const [mediaModalOpen, setMediaModalOpen] = useState(false);
@@ -86,6 +95,15 @@ export function CreateSiteTab({
   const [publishError, setPublishError] = useState<string | null>(null);
 
   const urlInspection = mapsUrl.trim() ? parseGoogleMapsUrl(mapsUrl) : null;
+
+  function applyPaletteToParent(nextColors: PaletteColors) {
+    onChangeColor('primary', nextColors.primary);
+    onChangeColor('secondary', nextColors.secondary);
+    onChangeColor('tertiary', nextColors.tertiary);
+    setProposal((prev) =>
+      prev ? { ...prev, colors: { ...nextColors } } : prev
+    );
+  }
 
   function validateKeysBeforeRun(): boolean {
     if (!apiConfig.searchApiKey.trim()) {
@@ -137,11 +155,24 @@ export function CreateSiteTab({
     }
 
     setAnalyzing(true);
+    setBrandColorsResult(null);
     try {
       const place = await fetchGoogleMapsPlace(mapsUrl, apiConfig.searchApiKey);
       setPlaceData(place);
       setProposal(null);
       setPublishedUrl(null);
+
+      // Extract dominant brand colors in the background without blocking navigation
+      setDetectingBrandColors(true);
+      void extractBrandColorsForPlace(place)
+        .then((extracted) => {
+          if (extracted) {
+            setBrandColorsResult(extracted);
+            applyPaletteToParent(extracted.colors);
+          }
+        })
+        .catch(() => undefined)
+        .finally(() => setDetectingBrandColors(false));
     } catch (err) {
       // Keep user input intact on error
       setAnalyzeError(
@@ -230,6 +261,7 @@ export function CreateSiteTab({
         apiConfig
       );
 
+      setImageFallbackNotice(null);
       let gallery = [...placeData.photos];
       if (gallery.length === 0) {
         try {
@@ -239,9 +271,14 @@ export function CreateSiteTab({
             apiConfig,
             2
           );
-        } catch {
+        } catch (imgErr) {
           // Non-fatal: allow user to add photos manually in the media editor
           gallery = [];
+          setImageFallbackNotice(
+            imgErr instanceof Error
+              ? `Não foi possível gerar imagens automáticas com IA (${imgErr.message}). Use "Editar logo e fotos" para adicionar imagens.`
+              : 'Nenhuma imagem automática foi gerada. Use "Editar logo e fotos" para adicionar imagens.'
+          );
         }
       }
 
@@ -508,6 +545,53 @@ export function CreateSiteTab({
             </label>
           </div>
 
+          {/* Dominant Brand Colors Detection Bar */}
+          {(detectingBrandColors || brandColorsResult) && (
+            <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-100">
+                  <Palette className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                  <span>
+                    {detectingBrandColors
+                      ? 'Analisando cores predominantes da marca…'
+                      : `Cores predominantes detectadas (${brandColorsResult?.sourceLabel})`}
+                  </span>
+                </div>
+                {brandColorsResult && (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Aplicadas automaticamente na paleta ativa. Clique em qualquer cor para
+                    usá-la como destaque primário.
+                  </p>
+                )}
+              </div>
+
+              {brandColorsResult && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-1.5">
+                    {brandColorsResult.swatches.map((hex) => (
+                      <button
+                        key={hex}
+                        type="button"
+                        onClick={() => onChangeColor('primary', hex)}
+                        title={`Usar ${hex} como cor primária`}
+                        aria-label={`Aplicar cor ${hex}`}
+                        className="h-7 w-7 rounded-md border border-slate-300 dark:border-slate-600 shadow-xs cursor-pointer transition-transform hover:scale-105"
+                        style={{ backgroundColor: hex }}
+                      />
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => applyPaletteToParent(brandColorsResult.colors)}
+                    className="px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                  >
+                    Reaplicar paleta da marca
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Found images strip */}
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -515,7 +599,7 @@ export function CreateSiteTab({
                 Imagens encontradas ({placeData.photos.length}/12)
               </span>
 
-              {placeData.photos.length === 0 && (
+              {placeData.photos.length < 12 && (
                 <button
                   type="button"
                   disabled={generatingImages}
@@ -530,7 +614,11 @@ export function CreateSiteTab({
                   ) : (
                     <>
                       <Sparkles className="h-3.5 w-3.5" />
-                      <span>Gerar imagens com IA</span>
+                      <span>
+                        {placeData.photos.length === 0
+                          ? 'Gerar imagens com IA'
+                          : 'Gerar mais imagens com IA'}
+                      </span>
                     </>
                   )}
                 </button>
@@ -548,13 +636,32 @@ export function CreateSiteTab({
             {placeData.photos.length > 0 ? (
               <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5">
                 {placeData.photos.map((src, i) => (
-                  <img
-                    key={i}
-                    src={src}
-                    alt={`${placeData.name} ${i + 1}`}
-                    referrerPolicy="no-referrer"
-                    className="h-20 w-full object-cover rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800"
-                  />
+                  <div key={`${i}-${src.slice(0, 24)}`} className="relative group">
+                    <img
+                      src={src}
+                      alt={`${placeData.name} ${i + 1}`}
+                      referrerPolicy="no-referrer"
+                      className="h-20 w-full object-cover rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPlaceData((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                photos: prev.photos.filter((_, idx) => idx !== i),
+                              }
+                            : prev
+                        )
+                      }
+                      aria-label={`Remover foto ${i + 1}`}
+                      title="Remover foto"
+                      className="absolute top-1 right-1 h-5 w-5 rounded-full bg-slate-900/75 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
                 ))}
               </div>
             ) : (
@@ -768,6 +875,12 @@ export function CreateSiteTab({
             </div>
           )}
 
+          {imageFallbackNotice && proposal.gallery.length === 0 && (
+            <div className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg text-xs text-amber-900 dark:text-amber-200">
+              {imageFallbackNotice}
+            </div>
+          )}
+
           {publishedUrl && (
             <div className="p-3.5 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs">
               <div className="space-y-0.5 min-w-0">
@@ -829,8 +942,6 @@ export function CreateSiteTab({
                   hours: proposal.place.hours,
                   website: proposal.place.website,
                   country: proposal.place.country,
-                  latitude: proposal.place.latitude,
-                  longitude: proposal.place.longitude,
                   photos: proposal.gallery,
                 })}
                 className="h-[760px] w-full bg-white"

@@ -6,7 +6,7 @@ import type { Request, Response } from 'express';
 import {
   createApiApp,
   purgeExpiredTemporaryPreviews,
-} from './src/server/createApp.ts';
+} from './src/server/createApp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

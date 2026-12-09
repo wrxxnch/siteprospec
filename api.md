@@ -19,15 +19,11 @@ A aplicação consulta os dados do local pelo fluxo Google Maps/SearchApi.io e t
   "open_state": "Open · Closes 4 PM",
   "phone": "(212) 203-1918",
   "website": "http://buddiescoffeenyc.com/",
-  "gps_coordinates": {
-    "latitude": 40.722209,
-    "longitude": -73.98217249999999
-  },
   "thumbnail": "https://lh3.googleusercontent.com/grass-cs/AABkmLe3pkFd1rxHXdoxCY8l27FmT4vEacXrXRg7aZh0Icu8TJVN19OlUKqJqYDQu04dzCdOxhVagIUAI_dYb7-zDvXDcDDk5AYqvv0Q1jx20WahZDed7IhLonPYPHC1oCQgGdxynqM-w6dd6Vnr=w1000-h1000-c-n"
 }
 ```
 
-O app lê o registro de local da resposta SearchApi.io e aceita o nome em `title` ou `name`, a categoria em `type`, `types[0]` ou `category`, e o total de avaliações em `reviews` ou `reviews_count`. `gps_coordinates.latitude` e `gps_coordinates.longitude` são copiados para latitude e longitude. `thumbnail` vira a primeira foto; fotos adicionais podem vir na lista `photos` da resposta. O Instagram não aparece nesse objeto e deve ser informado no painel. IDs, horários semanais e links auxiliares não têm placeholders próprios nesta versão.
+O app lê o registro de local da resposta SearchApi.io e aceita o nome em `title` ou `name`, a categoria em `type`, `types[0]` ou `category`, e o total de avaliações em `reviews` ou `reviews_count`. `thumbnail` vira a primeira foto; fotos adicionais podem vir na lista `photos` da resposta. O Instagram não aparece nesse objeto e deve ser informado no painel. IDs, horários semanais e links auxiliares não têm placeholders próprios nesta versão.
 
 ## Placeholders disponíveis
 
@@ -43,8 +39,6 @@ O app lê o registro de local da resposta SearchApi.io e aceita o nome em `title
 | `$horario` ou `$open_state` | `open_state` ou `hours` | `Open · Closes 4 PM` |
 | `$website` | `website` | `http://buddiescoffeenyc.com/` |
 | `$pais` ou `$country` | `country` | `United States` |
-| `$latitude` | `gps_coordinates.latitude` | `40.722209` |
-| `$longitude` | `gps_coordinates.longitude` | `-73.9821725` |
 | `$foto1` a `$foto12` | Fotos em ordem; `thumbnail` é a primeira quando disponível | URL de cada foto |
 | `$fotos` | Macro da galeria | Gera tags `<img>` para as fotos disponíveis |
 
@@ -66,9 +60,9 @@ O arquivo [`template-exemplo.html`](./template-exemplo.html) é uma página comp
 
 ## Painel administrativo de exemplos HTML
 
-Todos os usuários podem carregar exemplos da biblioteca compartilhada. Administradores autenticados veem o **Painel de exemplos HTML**. Nele podem criar, editar, pré-visualizar e remover exemplos.
+Todos os usuários podem carregar exemplos da biblioteca compartilhada. Administradores autenticados podem gerenciar os exemplos no **Painel Admin → Exemplos HTML** (e também na aba **Templates**). Nele podem criar, editar, pré-visualizar e remover exemplos.
 
-As mudanças ficam no servidor e aparecem para os usuários quando reabrem a aplicação. Se a biblioteca ainda estiver vazia, o exemplo padrão continua disponível.
+As mudanças ficam no servidor e aparecem para todos os usuários do site. Os exemplos padrão editáveis continuam disponíveis para qualquer usuário começar rapidamente.
 
 `GET /api/html-examples` permite leitura pública. Para salvar, use `PUT /api/admin/html-examples` com um Firebase ID token no cabeçalho `Authorization: Bearer ...`. O servidor confirma o papel de administrador e valida os limites antes de salvar.
 
@@ -91,6 +85,6 @@ O corpo da requisição contém a lista de exemplos:
 
 Copie este pedido e anexe ou cole o conteúdo de `template-exemplo.html`:
 
-> Crie uma nova página HTML completa, responsiva e acessível para uma cafeteria, inspirada nos dados de BUDDIES COFFEE em Nova York. Use CSS dentro de `<style>`, sem frameworks nem bibliotecas externas. Preserve literalmente estes placeholders, sem trocá-los por valores fixos: `$nomeempresa`, `$location`, `$telefone`, `$instagram`, `$categoria`, `$avaliacao`, `$avaliacoes`, `$horario`, `$website`, `$pais`, `$latitude`, `$longitude`, `$foto1` até `$foto12` e `$fotos`. Use `href="tel:$telefone"` para ligar, `href="$instagram"` para Instagram, `$fotos` para a galeria e os tokens individuais quando fizer sentido. Entregue somente o documento HTML, começando em `<!doctype html>`.
+> Crie uma nova página HTML completa, responsiva e acessível para uma cafeteria, inspirada nos dados de BUDDIES COFFEE em Nova York. Use CSS dentro de `<style>`, sem frameworks nem bibliotecas externas. Preserve literalmente estes placeholders, sem trocá-los por valores fixos: `$nomeempresa`, `$location`, `$telefone`, `$instagram`, `$categoria`, `$avaliacao`, `$avaliacoes`, `$horario`, `$website`, `$pais`, `$foto1` até `$foto12` e `$fotos`. Use `href="tel:$telefone"` para ligar, `href="$instagram"` para Instagram, `$fotos` para a galeria e os tokens individuais quando fizer sentido. Entregue somente o documento HTML, começando em `<!doctype html>`.
 
 O preview do editor é isolado e não executa scripts. O HTML exportado é a página final; inclua apenas código que você confia.

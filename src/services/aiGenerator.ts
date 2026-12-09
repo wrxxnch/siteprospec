@@ -645,6 +645,7 @@ export async function generateFallbackImagesWithAI(
 
       const parts = response.candidates?.[0]?.content?.parts ?? [];
       for (const part of parts) {
+        if (part.thought) continue;
         if (part.inlineData?.data) {
           const mime = part.inlineData.mimeType || 'image/png';
           urls.push(`data:${mime};base64,${part.inlineData.data}`);

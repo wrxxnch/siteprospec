@@ -17,6 +17,8 @@ interface ApiKeysModalProps {
   onClose: () => void;
   config: ApiConfigState;
   onConfigChange: (next: ApiConfigState) => void;
+  accountEmail?: string | null;
+  onSaveToAccount?: (next: ApiConfigState) => Promise<boolean>;
   promptNotice?: string | null;
   focusSection?: 'maps' | 'ai' | null;
 }
@@ -26,6 +28,8 @@ export function ApiKeysModal({
   onClose,
   config,
   onConfigChange,
+  accountEmail,
+  onSaveToAccount,
   promptNotice,
   focusSection,
 }: ApiKeysModalProps) {
@@ -68,14 +72,35 @@ export function ApiKeysModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
 
-  function handleSaveMaps() {
+  async function syncAccountAfterLocalSave(
+    nextConfig: ApiConfigState,
+    baseLocalMsg: string,
+    baseAccountMsg: string
+  ) {
+    if (!onSaveToAccount || !accountEmail) {
+      setFeedback(baseLocalMsg);
+      return;
+    }
+    const synced = await onSaveToAccount(nextConfig);
+    setFeedback(synced ? baseAccountMsg : baseLocalMsg);
+  }
+
+  async function handleSaveMaps() {
     setErrorMsg(null);
     setFeedback(null);
 
     const cleaned = sanitizeApiKey(searchApiInput);
     if (!cleaned) {
       if (config.searchApiKey) {
-        setFeedback('A chave SearchApi.io atual permanece salva neste navegador.');
+        if (onSaveToAccount && accountEmail) {
+          await syncAccountAfterLocalSave(
+            config,
+            'A chave SearchApi.io atual permanece salva neste navegador.',
+            'Chave SearchApi.io sincronizada com sua conta Google.'
+          );
+        } else {
+          setFeedback('A chave SearchApi.io atual permanece salva neste navegador.');
+        }
         return;
       }
       setErrorMsg('Digite a chave da SearchApi.io antes de salvar.');
@@ -83,15 +108,20 @@ export function ApiKeysModal({
     }
 
     saveMapsApiKey(cleaned);
-    onConfigChange({
+    const nextConfig: ApiConfigState = {
       ...config,
       searchApiKey: cleaned,
-    });
+    };
+    onConfigChange(nextConfig);
     setSearchApiInput('');
-    setFeedback('Chave SearchApi.io salva com segurança no navegador (valor ocultado).');
+    await syncAccountAfterLocalSave(
+      nextConfig,
+      'Chave SearchApi.io salva neste navegador (valor ocultado).',
+      'Chave SearchApi.io salva na sua conta Google e neste navegador.'
+    );
   }
 
-  function handleSaveAi() {
+  async function handleSaveAi() {
     setErrorMsg(null);
     setFeedback(null);
 
@@ -106,13 +136,18 @@ export function ApiKeysModal({
         provider: 'gemini',
         geminiKey: cleanedGemini || undefined,
       });
-      onConfigChange({
+      const nextConfig: ApiConfigState = {
         ...config,
         provider: 'gemini',
         geminiKey: nextKey,
-      });
+      };
+      onConfigChange(nextConfig);
       setGeminiInput('');
-      setFeedback('Provedor Google Gemini salvo neste navegador.');
+      await syncAccountAfterLocalSave(
+        nextConfig,
+        'Provedor Google Gemini salvo neste navegador.',
+        'Provedor Google Gemini salvo na sua conta Google e neste navegador.'
+      );
       return;
     }
 
@@ -127,13 +162,18 @@ export function ApiKeysModal({
         provider: 'manus',
         manusKey: cleanedManus || undefined,
       });
-      onConfigChange({
+      const nextConfig: ApiConfigState = {
         ...config,
         provider: 'manus',
         manusKey: nextManusKey,
-      });
+      };
+      onConfigChange(nextConfig);
       setManusInput('');
-      setFeedback('Provedor Manus AI salvo neste navegador.');
+      await syncAccountAfterLocalSave(
+        nextConfig,
+        'Provedor Manus AI salvo neste navegador.',
+        'Provedor Manus AI salvo na sua conta Google e neste navegador.'
+      );
       return;
     }
 
@@ -154,39 +194,57 @@ export function ApiKeysModal({
       openrouterImageModel: finalImageModel,
     });
 
-    onConfigChange({
+    const nextConfig: ApiConfigState = {
       ...config,
       provider: 'openrouter',
       openrouterKey: nextOrKey,
       openrouterTextModel: finalTextModel,
       openrouterImageModel: finalImageModel,
-    });
+    };
+    onConfigChange(nextConfig);
     setOpenrouterInput('');
-    setFeedback('Provedor OpenRouter e modelos salvos neste navegador.');
+    await syncAccountAfterLocalSave(
+      nextConfig,
+      'Provedor OpenRouter e modelos salvos neste navegador.',
+      'Provedor OpenRouter e modelos salvos na sua conta Google e neste navegador.'
+    );
   }
 
-  function handleClearMaps() {
+  async function handleClearMaps() {
     clearMapsApiKey();
-    onConfigChange({ ...config, searchApiKey: '' });
+    const nextConfig: ApiConfigState = { ...config, searchApiKey: '' };
+    onConfigChange(nextConfig);
     setSearchApiInput('');
-    setFeedback('Chave SearchApi.io removida deste navegador.');
+    await syncAccountAfterLocalSave(
+      nextConfig,
+      'Chave SearchApi.io removida deste navegador.',
+      'Chave SearchApi.io removida da sua conta e deste navegador.'
+    );
   }
 
-  function handleClearAi(targetProvider: AIProvider) {
+  async function handleClearAi(targetProvider: AIProvider) {
     clearAiKey(targetProvider);
+    let nextConfig: ApiConfigState;
+    let label: string;
     if (targetProvider === 'gemini') {
-      onConfigChange({ ...config, geminiKey: '' });
+      nextConfig = { ...config, geminiKey: '' };
       setGeminiInput('');
-      setFeedback('Chave Google Gemini removida deste navegador.');
+      label = 'Google Gemini';
     } else if (targetProvider === 'manus') {
-      onConfigChange({ ...config, manusKey: '' });
+      nextConfig = { ...config, manusKey: '' };
       setManusInput('');
-      setFeedback('Chave Manus AI removida deste navegador.');
+      label = 'Manus AI';
     } else {
-      onConfigChange({ ...config, openrouterKey: '' });
+      nextConfig = { ...config, openrouterKey: '' };
       setOpenrouterInput('');
-      setFeedback('Chave OpenRouter removida deste navegador.');
+      label = 'OpenRouter';
     }
+    onConfigChange(nextConfig);
+    await syncAccountAfterLocalSave(
+      nextConfig,
+      `Chave ${label} removida deste navegador.`,
+      `Chave ${label} removida da sua conta e deste navegador.`
+    );
   }
 
   return (
@@ -248,20 +306,17 @@ export function ApiKeysModal({
                 </div>
               )}
 
-              {/* Browser storage security notice */}
+              {/* Account & browser storage notice */}
               <div className="p-4 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-lg text-xs text-slate-600 dark:text-slate-300 space-y-1.5 leading-relaxed">
                 <p className="font-semibold text-slate-800 dark:text-slate-100">
-                  Armazenamento neste navegador
+                  {accountEmail
+                    ? `Sincronização vinculada à conta ${accountEmail}`
+                    : 'Armazenamento neste navegador'}
                 </p>
                 <p>
-                  Os valores de provedor, chaves e modelos são salvos no{' '}
-                  <span className="font-mono text-slate-800 dark:text-slate-100">
-                    localStorage
-                  </span>{' '}
-                  deste navegador e nunca são exibidos novamente após salvos. Como as
-                  chamadas às APIs partem diretamente do cliente, chaves usadas no
-                  navegador podem ser inspecionadas nas ferramentas de desenvolvedor —
-                  nunca as inclua em HTML exportado ou commits.
+                  {accountEmail
+                    ? 'Suas chaves, provedor e modelos são salvos com criptografia na sua conta Google e sincronizados automaticamente ao entrar em outros navegadores.'
+                    : 'Sem login Google ativo, as chaves ficam salvas apenas no navegador atual. Entre com sua conta Google para sincronizá-las entre dispositivos.'}
                 </p>
               </div>
 

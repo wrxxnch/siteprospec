@@ -1,18 +1,20 @@
 import { useEffect, useState } from 'react';
-import { Clock, History, LogOut, ShieldCheck, X } from 'lucide-react';
+import { Clock, FileCode2, History, LogOut, ShieldCheck, X } from 'lucide-react';
 import type {
   AllowedUser,
   AuthSession,
   ProspectHistoryEvent,
   ProspectPreview,
 } from '../types';
+import type { HtmlTemplateExample } from '../types/siteprospec';
 import { ROOT_ADMIN_EMAILS } from '../lib/firebase';
 import { getRoleLabel } from '../utils/format';
 import { AccessControlView } from './AccessControlView';
 import { ActivePreviewsView } from './ActivePreviewsView';
+import { HtmlExamplesManager } from './HtmlExamplesManager';
 import { ProspectHistoryView } from './ProspectHistoryView';
 
-export type WorkspaceDrawerTab = 'history' | 'previews' | 'access';
+export type WorkspaceDrawerTab = 'history' | 'previews' | 'access' | 'examples';
 
 interface WorkspaceModalProps {
   open: boolean;
@@ -32,6 +34,10 @@ interface WorkspaceModalProps {
   history: ProspectHistoryEvent[];
   onProspectUpdated: (updated: ProspectPreview, event: ProspectHistoryEvent) => void;
   onEventLogged: (event: ProspectHistoryEvent) => void;
+  htmlExamples: HtmlTemplateExample[];
+  htmlExamplesLoading: boolean;
+  htmlExamplesError: string | null;
+  onSaveHtmlExamples: (examples: HtmlTemplateExample[]) => Promise<HtmlTemplateExample[]>;
 }
 
 export function WorkspaceModal({
@@ -52,6 +58,10 @@ export function WorkspaceModal({
   history,
   onProspectUpdated,
   onEventLogged,
+  htmlExamples,
+  htmlExamplesLoading,
+  htmlExamplesError,
+  onSaveHtmlExamples,
 }: WorkspaceModalProps) {
   const [tab, setTab] = useState<WorkspaceDrawerTab>(initialTab);
 
@@ -75,7 +85,7 @@ export function WorkspaceModal({
     >
       <div className="w-full max-w-6xl max-h-[90vh] bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl flex flex-col overflow-hidden">
         <div className="px-6 py-4 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-4 shrink-0">
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center gap-4">
             <h2
               id="workspace-modal-title"
               className="font-display text-base font-bold text-slate-900 dark:text-slate-100"
@@ -84,7 +94,7 @@ export function WorkspaceModal({
             </h2>
 
             {session && (
-              <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
+              <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
                 <button
                   type="button"
                   onClick={() => setTab('history')}
@@ -110,18 +120,32 @@ export function WorkspaceModal({
                   <span>Prévias e Timers</span>
                 </button>
                 {isAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => setTab('access')}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
-                      tab === 'access'
-                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
-                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    <ShieldCheck className="h-3.5 w-3.5" />
-                    <span>Controle de Acesso</span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setTab('access')}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
+                        tab === 'access'
+                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      <span>Controle de Acesso</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTab('examples')}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
+                        tab === 'examples'
+                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      <FileCode2 className="h-3.5 w-3.5" />
+                      <span>Exemplos HTML</span>
+                    </button>
+                  </>
                 )}
               </div>
             )}
@@ -207,8 +231,8 @@ export function WorkspaceModal({
                     </h3>
                     <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                       Autentique-se com sua conta Google autorizada para publicar links de
-                      prévia com temporizador, consultar o histórico de prospecção e
-                      gerenciar acessos.
+                      prévia com temporizador, sincronizar suas chaves API, consultar o
+                      histórico e gerenciar acessos.
                     </p>
                   </div>
                   {authError && (
@@ -246,6 +270,14 @@ export function WorkspaceModal({
                   allowedUsers={allowedUsers}
                   onUpdated={onAllowedUsersChange}
                   firestoreWarning={firestoreWarning}
+                />
+              )}
+              {tab === 'examples' && isAdmin && (
+                <HtmlExamplesManager
+                  htmlExamples={htmlExamples}
+                  loading={htmlExamplesLoading}
+                  error={htmlExamplesError}
+                  onSaveHtmlExamples={onSaveHtmlExamples}
                 />
               )}
             </>

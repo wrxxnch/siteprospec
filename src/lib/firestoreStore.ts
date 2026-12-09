@@ -1,18 +1,27 @@
 import {
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  getDocs,
-  orderBy,
+  equalTo,
+  get,
+  orderByChild,
   query,
-  setDoc,
-  updateDoc,
-  where,
-} from 'firebase/firestore';
-import { auth, db, isRootAdminEmail, normalizeEmail } from './firebase';
+  ref,
+  remove,
+  set,
+  update,
+} from 'firebase/database';
+import {
+  auth,
+  DEFAULT_ADMIN_EMAILS,
+  emailToDbKey,
+  isDefaultAdminEmail,
+  isRootAdminEmail,
+  normalizeEmail,
+  ROOT_ADMIN_EMAILS,
+  rtdb,
+} from './firebase';
+import { DEFAULT_HTML_EXAMPLES } from '../services/customHtmlTemplate';
 import { buildStandaloneHtml } from '../services/htmlExporter';
 import type {
+  ApiConfigState,
   GeneratedSiteProposal,
   HtmlTemplateExample,
 } from '../types/siteprospec';
@@ -29,9 +38,28 @@ const PROSPECTS_COL = 'siteprospec_prospects';
 const HISTORY_COL = 'siteprospec_history';
 const PUBLIC_PREVIEWS_COL = 'siteprospec_public_previews';
 const HTML_EXAMPLES_COL = 'siteprospec_html_examples';
+const USER_CONFIGS_COL = 'siteprospec_user_configs';
 const LOCAL_TEMP_PREVIEWS_KEY = 'SITEPROSPEC_LOCAL_TEMP_PREVIEWS';
 const VALID_TOKEN_RE = /^[a-zA-Z0-9_-]{6,32}$/;
-const MAX_FIRESTORE_HTML_CHARS = 800_000;
+const MAX_RTDB_HTML_CHARS = 2_000_000;
+
+function seedDefaultAdminsInList(users: AllowedUser[]): AllowedUser[] {
+  const result = [...users];
+  for (const adminEmail of DEFAULT_ADMIN_EMAILS) {
+    const normalized = normalizeEmail(adminEmail);
+    if (!result.some((u) => normalizeEmail(u.email) === normalized)) {
+      result.push({
+        email: normalized,
+        role: 'admin',
+        active: true,
+        addedBy: ROOT_ADMIN_EMAILS[0],
+        addedAt: 1733700000000,
+        note: 'Administrador padrão',
+      });
+    }
+  }
+  return result.sort((a, b) => b.addedAt - a.addedAt);
+}
 
 function mirrorInBackground(tasks: Array<Promise<unknown>>): void {
   void Promise.allSettled(tasks);
@@ -124,8 +152,6 @@ type OptionalApiResponse<T> =
   | { available: true; data: T }
   | { available: false };
 
-let clientFirestoreMissing = false;
-
 async function apiFetchOptional<T>(
   path: string,
   idToken?: string,
@@ -163,6 +189,14 @@ async function apiFetchOptional<T>(
   return { available: true, data };
 }
 
+async function rtdbReadCollection<T>(col: string): Promise<T[]> {
+  const snap = await get(ref(rtdb, col));
+  if (!snap.exists()) return [];
+  const raw = snap.val() as Record<string, T> | null;
+  if (!raw || typeof raw !== 'object') return [];
+  return Object.values(raw).filter((item): item is T => Boolean(item));
+}
+
 export async function listHtmlTemplateExamples(): Promise<HtmlTemplateExample[]> {
   try {
     const response = await fetch('/api/html-examples');
@@ -172,21 +206,24 @@ export async function listHtmlTemplateExamples(): Promise<HtmlTemplateExample[]>
         examples?: HtmlTemplateExample[];
         error?: string;
       };
-      if (!response.ok) {
-        throw new Error(data.error || `Erro HTTP ${response.status}`);
+      if (response.ok && Array.isArray(data.examples) && data.examples.length > 0) {
+        return data.examples;
       }
-      return Array.isArray(data.examples) ? data.examples : [];
     }
   } catch {
-    // Fall through to Firestore
+    // Fall through to Realtime Database
   }
 
   try {
-    const snap = await getDocs(collection(db, HTML_EXAMPLES_COL));
-    return snap.docs.map((d) => d.data() as HtmlTemplateExample);
+    const fromRtdb = await rtdbReadCollection<HtmlTemplateExample>(HTML_EXAMPLES_COL);
+    if (fromRtdb.length > 0) {
+      return fromRtdb;
+    }
   } catch {
-    return [];
+    // Fall through to built-in examples
   }
+
+  return DEFAULT_HTML_EXAMPLES;
 }
 
 export async function saveHtmlTemplateExamples(
@@ -208,13 +245,121 @@ export async function saveHtmlTemplateExamples(
   );
 
   if (serverRes.available) {
+    const map: Record<string, HtmlTemplateExample> = {};
+    for (const ex of serverRes.data.examples) {
+      map[ex.id] = ex;
+    }
+    mirrorInBackground([set(ref(rtdb, HTML_EXAMPLES_COL), map)]);
     return serverRes.data.examples;
   }
 
-  await Promise.all(
-    normalized.map((ex) => setDoc(doc(db, HTML_EXAMPLES_COL, ex.id), ex))
-  );
+  const map: Record<string, HtmlTemplateExample> = {};
+  for (const ex of normalized) {
+    map[ex.id] = ex;
+  }
+  await set(ref(rtdb, HTML_EXAMPLES_COL), map);
   return normalized;
+}
+
+export async function loadAccountApiConfig(
+  idToken: string,
+  email: string
+): Promise<ApiConfigState | null> {
+  const normalized = normalizeEmail(email);
+  if (!normalized) return null;
+
+  const serverRes = await apiFetchOptional<{
+    config: ApiConfigState | null;
+    updatedAt?: number;
+  }>('/api/account/api-config', idToken).catch(
+    () =>
+      ({ available: false }) as OptionalApiResponse<{
+        config: ApiConfigState | null;
+        updatedAt?: number;
+      }>
+  );
+
+  if (serverRes.available) {
+    return serverRes.data.config ?? null;
+  }
+
+  try {
+    const snap = await get(ref(rtdb, `${USER_CONFIGS_COL}/${emailToDbKey(normalized)}`));
+    if (!snap.exists()) return null;
+    const raw = snap.val() as Record<string, unknown> | null;
+    if (!raw || typeof raw !== 'object') return null;
+    if (raw.v === 1 && typeof raw.data === 'string') {
+      return null;
+    }
+    return {
+      provider:
+        raw.provider === 'openrouter'
+          ? 'openrouter'
+          : raw.provider === 'manus'
+            ? 'manus'
+            : 'gemini',
+      geminiKey: typeof raw.geminiKey === 'string' ? raw.geminiKey : '',
+      openrouterKey: typeof raw.openrouterKey === 'string' ? raw.openrouterKey : '',
+      openrouterTextModel:
+        typeof raw.openrouterTextModel === 'string' && raw.openrouterTextModel.trim()
+          ? raw.openrouterTextModel.trim()
+          : 'openai/gpt-4o-mini',
+      openrouterImageModel:
+        typeof raw.openrouterImageModel === 'string' && raw.openrouterImageModel.trim()
+          ? raw.openrouterImageModel.trim()
+          : 'bytedance-seed/seedream-4.5',
+      manusKey: typeof raw.manusKey === 'string' ? raw.manusKey : '',
+      searchApiKey: typeof raw.searchApiKey === 'string' ? raw.searchApiKey : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveAccountApiConfig(
+  idToken: string,
+  email: string,
+  config: ApiConfigState
+): Promise<{ savedToAccount: boolean; config: ApiConfigState }> {
+  const normalized = normalizeEmail(email);
+  if (!normalized) {
+    return { savedToAccount: false, config };
+  }
+
+  const serverRes = await apiFetchOptional<{
+    config: ApiConfigState;
+    updatedAt: number;
+  }>('/api/account/api-config', idToken, {
+    method: 'PUT',
+    body: JSON.stringify({ config }),
+  }).catch(
+    () =>
+      ({ available: false }) as OptionalApiResponse<{
+        config: ApiConfigState;
+        updatedAt: number;
+      }>
+  );
+
+  if (serverRes.available) {
+    return {
+      savedToAccount: true,
+      config: serverRes.data.config,
+    };
+  }
+
+  try {
+    await withinMs(
+      set(ref(rtdb, `${USER_CONFIGS_COL}/${emailToDbKey(normalized)}`), {
+        ...config,
+        updatedAt: Date.now(),
+      }),
+      3500,
+      'Tempo esgotado ao salvar configurações na conta.'
+    );
+    return { savedToAccount: true, config };
+  } catch {
+    return { savedToAccount: false, config };
+  }
 }
 
 async function withTimeout<T>(
@@ -237,42 +382,37 @@ async function withTimeout<T>(
   }
 }
 
-const FIRESTORE_MISSING_WARNING =
-  'O banco Cloud Firestore (default) ainda não foi criado no projeto Firebase gen-lang-client-0681008616. Sem o Firestore ativo, novos e-mails liberados ficam salvos apenas no servidor atual (não sincronizam entre Vercel e AI Studio).';
+const RTDB_PERMISSION_WARNING =
+  'O Realtime Database retornou erro de permissão. Verifique as regras de acesso do banco no Firebase Console.';
 
 export async function verifyUserAccess(
   email: string,
   idToken: string
 ): Promise<AccessCheckResult> {
   const normalized = normalizeEmail(email);
-  let firestoreWarning: string | undefined;
+  let dbWarning: string | undefined;
   let serverErrorMsg: string | undefined;
 
-  const firestorePromise = clientFirestoreMissing
-    ? Promise.resolve([] as AllowedUser[])
-    : Promise.all([
-        getDocs(collection(db, ALLOWED_USERS_COL))
-          .then((snap) => snap.docs.map((d) => d.data() as AllowedUser))
-          .catch((err: unknown) => {
-            const msg = err instanceof Error ? err.message : '';
-            if (msg.includes('does not exist') || msg.includes('NOT_FOUND')) {
-              clientFirestoreMissing = true;
-              firestoreWarning = FIRESTORE_MISSING_WARNING;
-            } else if (msg) {
-              firestoreWarning = msg;
-            }
-            return [] as AllowedUser[];
-          }),
-        getDoc(doc(db, ALLOWED_USERS_COL, normalized))
-          .then((snap) => (snap.exists() ? [snap.data() as AllowedUser] : []))
-          .catch(() => [] as AllowedUser[]),
-      ]).then(([list, own]) => [...list, ...own]);
+  const rtdbPromise = Promise.all([
+    rtdbReadCollection<AllowedUser>(ALLOWED_USERS_COL).catch((err: unknown) => {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.toLowerCase().includes('permission')) {
+        dbWarning = RTDB_PERMISSION_WARNING;
+      } else if (msg) {
+        dbWarning = msg;
+      }
+      return [] as AllowedUser[];
+    }),
+    get(ref(rtdb, `${ALLOWED_USERS_COL}/${emailToDbKey(normalized)}`))
+      .then((snap) => (snap.exists() ? [snap.val() as AllowedUser] : []))
+      .catch(() => [] as AllowedUser[]),
+  ]).then(([list, own]) => [...list, ...own]);
 
   const serverPromise = apiFetchOptional<{
     authorized: boolean;
     role: 'root_admin' | 'admin' | 'operator';
     allowedUsers: AllowedUser[];
-    firestoreMissing?: boolean;
+    databaseWarning?: string;
   }>('/api/auth/session', idToken, {
     method: 'POST',
     body: JSON.stringify({}),
@@ -284,28 +424,28 @@ export async function verifyUserAccess(
       return null;
     });
 
-  const [allowedUsersFromFs, serverRes] = await Promise.all([
-    withTimeout(firestorePromise, 900, [] as AllowedUser[]),
+  const [allowedUsersFromRtdb, serverRes] = await Promise.all([
+    withTimeout(rtdbPromise, 2000, [] as AllowedUser[]),
     serverPromise,
   ]);
 
-  if (serverRes?.firestoreMissing) {
-    clientFirestoreMissing = true;
-    firestoreWarning = FIRESTORE_MISSING_WARNING;
-  } else if (serverErrorMsg && !firestoreWarning) {
-    firestoreWarning = serverErrorMsg;
+  if (serverRes?.databaseWarning) {
+    dbWarning = serverRes.databaseWarning;
+  } else if (serverErrorMsg && !dbWarning) {
+    dbWarning = serverErrorMsg;
   }
 
   const mergedMap = new Map<string, AllowedUser>();
-  for (const u of [...allowedUsersFromFs, ...(serverRes?.allowedUsers ?? [])]) {
+  for (const u of [...allowedUsersFromRtdb, ...(serverRes?.allowedUsers ?? [])]) {
+    if (!u?.email) continue;
     const key = normalizeEmail(u.email);
     const prev = mergedMap.get(key);
-    if (!prev || u.addedAt >= prev.addedAt) {
+    if (!prev || (u.addedAt ?? 0) >= (prev.addedAt ?? 0)) {
       mergedMap.set(key, { ...u, email: key });
     }
   }
-  const allowedUsers = Array.from(mergedMap.values()).sort(
-    (a, b) => b.addedAt - a.addedAt
+  const allowedUsers = seedDefaultAdminsInList(
+    Array.from(mergedMap.values())
   );
 
   if (isRootAdminEmail(normalized)) {
@@ -313,13 +453,20 @@ export async function verifyUserAccess(
       authorized: true,
       role: 'root_admin',
       allowedUsers,
-      firestoreWarning,
+      firestoreWarning: dbWarning,
     };
   }
 
-  const foundInList = allowedUsers.find(
-    (u) => normalizeEmail(u.email) === normalized && u.active
+  const foundEntry = allowedUsers.find(
+    (u) => normalizeEmail(u.email) === normalized
   );
+  const foundActive = foundEntry && foundEntry.active ? foundEntry : undefined;
+
+  if (foundActive && isDefaultAdminEmail(normalized)) {
+    mirrorInBackground([
+      set(ref(rtdb, `${ALLOWED_USERS_COL}/${emailToDbKey(normalized)}`), foundActive),
+    ]);
+  }
 
   if (serverRes) {
     if (serverRes.authorized) {
@@ -327,68 +474,63 @@ export async function verifyUserAccess(
         authorized: true,
         role: serverRes.role,
         allowedUsers,
-        firestoreWarning,
+        firestoreWarning: dbWarning,
       };
     }
-    if (foundInList) {
+    if (foundActive) {
       return {
         authorized: true,
-        role: foundInList.role,
+        role: foundActive.role,
         allowedUsers,
-        firestoreWarning,
+        firestoreWarning: dbWarning,
       };
     }
     return {
       authorized: false,
       role: serverRes.role,
       allowedUsers,
-      firestoreWarning,
+      firestoreWarning: dbWarning,
     };
   }
 
   return {
-    authorized: Boolean(foundInList),
-    role: foundInList?.role ?? 'operator',
+    authorized: Boolean(foundActive),
+    role: foundActive?.role ?? 'operator',
     allowedUsers,
-    firestoreWarning,
+    firestoreWarning: dbWarning,
   };
 }
 
-async function fetchAllowedUsersFromFirestore(): Promise<AllowedUser[]> {
-  const snap = await getDocs(collection(db, ALLOWED_USERS_COL));
-  return snap.docs
-    .map((d) => d.data() as AllowedUser)
+async function fetchAllowedUsersFromRtdb(): Promise<AllowedUser[]> {
+  const list = await rtdbReadCollection<AllowedUser>(ALLOWED_USERS_COL);
+  return list
+    .filter((u) => Boolean(u?.email))
     .map((u) => ({ ...u, email: normalizeEmail(u.email) }))
     .sort((a, b) => b.addedAt - a.addedAt);
 }
 
 export async function listAllowedUsers(idToken: string): Promise<AllowedUser[]> {
-  const firestorePromise = clientFirestoreMissing
-    ? Promise.resolve([] as AllowedUser[])
-    : fetchAllowedUsersFromFirestore().catch(() => [] as AllowedUser[]);
+  const rtdbPromise = fetchAllowedUsersFromRtdb().catch(() => [] as AllowedUser[]);
 
-  const [firestoreList, serverRes] = await Promise.all([
-    withTimeout(firestorePromise, 1500, [] as AllowedUser[]),
-    apiFetchOptional<{ allowedUsers: AllowedUser[]; firestoreMissing?: boolean }>(
+  const [rtdbList, serverRes] = await Promise.all([
+    withTimeout(rtdbPromise, 2000, [] as AllowedUser[]),
+    apiFetchOptional<{ allowedUsers: AllowedUser[] }>(
       '/api/admin/allowed-users',
       idToken
-    ),
+    ).catch(() => ({ available: false }) as OptionalApiResponse<{ allowedUsers: AllowedUser[] }>),
   ]);
-
-  if (serverRes.available && serverRes.data.firestoreMissing) {
-    clientFirestoreMissing = true;
-  }
 
   const serverUsers = serverRes.available ? serverRes.data.allowedUsers : [];
   const map = new Map<string, AllowedUser>();
-  for (const item of [...firestoreList, ...serverUsers]) {
+  for (const item of [...rtdbList, ...serverUsers]) {
+    if (!item?.email) continue;
     const key = normalizeEmail(item.email);
     const existing = map.get(key);
     if (!existing || item.addedAt >= existing.addedAt) {
       map.set(key, { ...item, email: key });
     }
   }
-  return Array.from(map.values()).sort((a, b) => b.addedAt - a.addedAt);
+  return seedDefaultAdminsInList(Array.from(map.values()));
 }
 
 export async function addAllowedUser(
@@ -412,41 +554,38 @@ export async function addAllowedUser(
     note: payload.note?.trim() || '',
   };
 
-  const serverRes = await apiFetchOptional<{
-    allowedUsers: AllowedUser[];
-    firestoreMissing?: boolean;
-  }>('/api/admin/allowed-users', idToken, {
-    method: 'POST',
-    body: JSON.stringify(record),
-  });
+  const dbKey = emailToDbKey(email);
+  const serverRes = await apiFetchOptional<{ allowedUsers: AllowedUser[] }>(
+    '/api/admin/allowed-users',
+    idToken,
+    {
+      method: 'POST',
+      body: JSON.stringify(record),
+    }
+  ).catch(() => ({ available: false }) as OptionalApiResponse<{ allowedUsers: AllowedUser[] }>);
 
   if (serverRes.available) {
-    if (serverRes.data.firestoreMissing) {
-      clientFirestoreMissing = true;
-    }
-    if (!clientFirestoreMissing) {
-      mirrorInBackground([setDoc(doc(db, ALLOWED_USERS_COL, email), record)]);
-    }
+    mirrorInBackground([set(ref(rtdb, `${ALLOWED_USERS_COL}/${dbKey}`), record)]);
     return serverRes.data.allowedUsers;
   }
 
   try {
     await withinMs(
-      setDoc(doc(db, ALLOWED_USERS_COL, email), record),
+      set(ref(rtdb, `${ALLOWED_USERS_COL}/${dbKey}`), record),
       4000,
-      'Tempo esgotado ao salvar e-mail no Firestore.'
+      'Tempo esgotado ao salvar e-mail no Realtime Database.'
     );
   } catch (err) {
     throw new Error(
       err instanceof Error && err.message.includes('Tempo esgotado')
         ? err.message
-        : 'Não foi possível salvar o usuário no Firestore. Verifique as permissões do Firestore.'
+        : 'Não foi possível salvar o usuário no Realtime Database. Verifique as regras do banco.'
     );
   }
 
   const list = await withTimeout(
-    fetchAllowedUsersFromFirestore(),
-    1500,
+    fetchAllowedUsersFromRtdb(),
+    2000,
     [] as AllowedUser[]
   );
   if (!list.some((u) => normalizeEmail(u.email) === email)) {
@@ -465,43 +604,40 @@ export async function toggleAllowedUser(
     throw new Error('Não é possível alterar o status de um Admin Raiz.');
   }
 
-  const serverRes = await apiFetchOptional<{
-    allowedUsers: AllowedUser[];
-    firestoreMissing?: boolean;
-  }>(`/api/admin/allowed-users/${encodeURIComponent(normalized)}`, idToken, {
-    method: 'PATCH',
-    body: JSON.stringify({ active }),
-  });
+  const dbKey = emailToDbKey(normalized);
+  const serverRes = await apiFetchOptional<{ allowedUsers: AllowedUser[] }>(
+    `/api/admin/allowed-users/${encodeURIComponent(normalized)}`,
+    idToken,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ active }),
+    }
+  ).catch(() => ({ available: false }) as OptionalApiResponse<{ allowedUsers: AllowedUser[] }>);
 
   if (serverRes.available) {
-    if (serverRes.data.firestoreMissing) {
-      clientFirestoreMissing = true;
-    }
-    if (!clientFirestoreMissing) {
-      mirrorInBackground([
-        updateDoc(doc(db, ALLOWED_USERS_COL, normalized), { active }),
-      ]);
-    }
+    mirrorInBackground([
+      update(ref(rtdb, `${ALLOWED_USERS_COL}/${dbKey}`), { active }),
+    ]);
     return serverRes.data.allowedUsers;
   }
 
   try {
     await withinMs(
-      updateDoc(doc(db, ALLOWED_USERS_COL, normalized), { active }),
+      update(ref(rtdb, `${ALLOWED_USERS_COL}/${dbKey}`), { active }),
       4000,
-      'Tempo esgotado ao atualizar o usuário no Firestore.'
+      'Tempo esgotado ao atualizar o usuário no Realtime Database.'
     );
   } catch (err) {
     throw new Error(
       err instanceof Error && err.message.includes('Tempo esgotado')
         ? err.message
-        : 'Não foi possível atualizar o usuário no Firestore.'
+        : 'Não foi possível atualizar o usuário no Realtime Database.'
     );
   }
 
   return await withTimeout(
-    fetchAllowedUsersFromFirestore(),
-    1500,
+    fetchAllowedUsersFromRtdb(),
+    2000,
     [] as AllowedUser[]
   );
 }
@@ -515,40 +651,37 @@ export async function removeAllowedUser(
     throw new Error('Não é possível remover um Admin Raiz.');
   }
 
-  const serverRes = await apiFetchOptional<{
-    allowedUsers: AllowedUser[];
-    firestoreMissing?: boolean;
-  }>(`/api/admin/allowed-users/${encodeURIComponent(normalized)}`, idToken, {
-    method: 'DELETE',
-  });
+  const dbKey = emailToDbKey(normalized);
+  const serverRes = await apiFetchOptional<{ allowedUsers: AllowedUser[] }>(
+    `/api/admin/allowed-users/${encodeURIComponent(normalized)}`,
+    idToken,
+    {
+      method: 'DELETE',
+    }
+  ).catch(() => ({ available: false }) as OptionalApiResponse<{ allowedUsers: AllowedUser[] }>);
 
   if (serverRes.available) {
-    if (serverRes.data.firestoreMissing) {
-      clientFirestoreMissing = true;
-    }
-    if (!clientFirestoreMissing) {
-      mirrorInBackground([deleteDoc(doc(db, ALLOWED_USERS_COL, normalized))]);
-    }
+    mirrorInBackground([remove(ref(rtdb, `${ALLOWED_USERS_COL}/${dbKey}`))]);
     return serverRes.data.allowedUsers;
   }
 
   try {
     await withinMs(
-      deleteDoc(doc(db, ALLOWED_USERS_COL, normalized)),
+      remove(ref(rtdb, `${ALLOWED_USERS_COL}/${dbKey}`)),
       4000,
-      'Tempo esgotado ao remover o usuário no Firestore.'
+      'Tempo esgotado ao remover o usuário no Realtime Database.'
     );
   } catch (err) {
     throw new Error(
       err instanceof Error && err.message.includes('Tempo esgotado')
         ? err.message
-        : 'Não foi possível remover o usuário no Firestore.'
+        : 'Não foi possível remover o usuário no Realtime Database.'
     );
   }
 
   return await withTimeout(
-    fetchAllowedUsersFromFirestore(),
-    1500,
+    fetchAllowedUsersFromRtdb(),
+    2000,
     [] as AllowedUser[]
   );
 }
@@ -557,33 +690,31 @@ export async function loadProspectsAndHistory(idToken: string): Promise<{
   prospects: ProspectPreview[];
   history: ProspectHistoryEvent[];
 }> {
-  const fsPromise = clientFirestoreMissing
-    ? Promise.resolve({
-        prospects: [] as ProspectPreview[],
-        history: [] as ProspectHistoryEvent[],
-      })
-    : Promise.all([
-        getDocs(query(collection(db, PROSPECTS_COL), orderBy('createdAt', 'desc'))),
-        getDocs(query(collection(db, HISTORY_COL), orderBy('timestamp', 'desc'))),
-      ])
-        .then(([pSnap, hSnap]) => ({
-          prospects: pSnap.docs.map((d) => d.data() as ProspectPreview),
-          history: hSnap.docs.map((d) => d.data() as ProspectHistoryEvent),
-        }))
-        .catch(() => ({
-          prospects: [] as ProspectPreview[],
-          history: [] as ProspectHistoryEvent[],
-        }));
+  const rtdbPromise = Promise.all([
+    rtdbReadCollection<ProspectPreview>(PROSPECTS_COL),
+    rtdbReadCollection<ProspectHistoryEvent>(HISTORY_COL),
+  ])
+    .then(([prospects, history]) => ({ prospects, history }))
+    .catch(() => ({
+      prospects: [] as ProspectPreview[],
+      history: [] as ProspectHistoryEvent[],
+    }));
 
-  const [fsData, serverRes] = await Promise.all([
-    withTimeout(fsPromise, 1500, {
+  const [rtdbData, serverRes] = await Promise.all([
+    withTimeout(rtdbPromise, 2000, {
       prospects: [] as ProspectPreview[],
       history: [] as ProspectHistoryEvent[],
     }),
     apiFetchOptional<{
       prospects: ProspectPreview[];
       history: ProspectHistoryEvent[];
-    }>('/api/prospects', idToken),
+    }>('/api/prospects', idToken).catch(
+      () =>
+        ({ available: false }) as OptionalApiResponse<{
+          prospects: ProspectPreview[];
+          history: ProspectHistoryEvent[];
+        }>
+    ),
   ]);
 
   const serverProspects = serverRes.available ? serverRes.data.prospects : [];
@@ -591,10 +722,11 @@ export async function loadProspectsAndHistory(idToken: string): Promise<{
 
   const prospectMap = new Map<string, ProspectPreview>();
   const now = Date.now();
-  for (const p of [...fsData.prospects, ...serverProspects]) {
+  for (const p of [...rtdbData.prospects, ...serverProspects]) {
+    if (!p?.id) continue;
     if (p.temporary && (p.revoked || now >= p.expiresAt)) {
-      void deleteDoc(doc(db, PROSPECTS_COL, p.id)).catch(() => undefined);
-      void deleteDoc(doc(db, PUBLIC_PREVIEWS_COL, p.token)).catch(() => undefined);
+      void remove(ref(rtdb, `${PROSPECTS_COL}/${p.id}`)).catch(() => undefined);
+      void remove(ref(rtdb, `${PUBLIC_PREVIEWS_COL}/${p.token}`)).catch(() => undefined);
       continue;
     }
     const existing = prospectMap.get(p.id);
@@ -609,7 +741,8 @@ export async function loadProspectsAndHistory(idToken: string): Promise<{
   }
 
   const historyMap = new Map<string, ProspectHistoryEvent>();
-  for (const h of [...fsData.history, ...serverHistory]) {
+  for (const h of [...rtdbData.history, ...serverHistory]) {
+    if (!h?.id) continue;
     historyMap.set(h.id, h);
   }
 
@@ -640,19 +773,27 @@ export async function createPublicTimedPreview(
   }>('/api/public/previews', idToken, {
     method: 'POST',
     body: JSON.stringify(payload),
-  });
+  }).catch(
+    () =>
+      ({ available: false }) as OptionalApiResponse<{
+        prospect: ProspectPreview;
+        event: ProspectHistoryEvent | null;
+        previewPath: string;
+        htmlPath: string;
+      }>
+  );
 
   if (serverRes.available) {
     const { prospect, event, previewPath, htmlPath } = serverRes.data;
     saveLocalTempPreview(prospect);
-    if (prospect.htmlContent.length <= MAX_FIRESTORE_HTML_CHARS) {
+    if (prospect.htmlContent.length <= MAX_RTDB_HTML_CHARS) {
       const mirrorList: Array<Promise<unknown>> = [
-        setDoc(doc(db, PUBLIC_PREVIEWS_COL, prospect.token), prospect),
+        set(ref(rtdb, `${PUBLIC_PREVIEWS_COL}/${prospect.token}`), prospect),
       ];
       if (idToken && event) {
         mirrorList.push(
-          setDoc(doc(db, PROSPECTS_COL, prospect.id), prospect),
-          setDoc(doc(db, HISTORY_COL, event.id), event)
+          set(ref(rtdb, `${PROSPECTS_COL}/${prospect.id}`), prospect),
+          set(ref(rtdb, `${HISTORY_COL}/${event.id}`), event)
         );
       }
       mirrorInBackground(mirrorList);
@@ -734,17 +875,17 @@ export async function createPublicTimedPreview(
   }
 
   saveLocalTempPreview(prospect);
-  if (htmlContent.length <= MAX_FIRESTORE_HTML_CHARS) {
+  if (htmlContent.length <= MAX_RTDB_HTML_CHARS) {
     const writes: Array<Promise<unknown>> = [
-      setDoc(doc(db, PUBLIC_PREVIEWS_COL, prospect.token), prospect),
+      set(ref(rtdb, `${PUBLIC_PREVIEWS_COL}/${prospect.token}`), prospect),
     ];
     if (idToken && event) {
       writes.push(
-        setDoc(doc(db, PROSPECTS_COL, prospect.id), prospect),
-        setDoc(doc(db, HISTORY_COL, event.id), event)
+        set(ref(rtdb, `${PROSPECTS_COL}/${prospect.id}`), prospect),
+        set(ref(rtdb, `${HISTORY_COL}/${event.id}`), event)
       );
     }
-    await withTimeout(Promise.allSettled(writes), 1500, []);
+    await withTimeout(Promise.allSettled(writes), 2000, []);
   }
 
   return {
@@ -779,15 +920,14 @@ export async function loadPublicPreviewByToken(
       }
     }
   } catch {
-    // Fall through to Firestore / local fallback
+    // Fall through to Realtime Database / local fallback
   }
 
-  // Check Firestore public previews collection
   let prospect: ProspectPreview | null = null;
   try {
-    const snap = await getDoc(doc(db, PUBLIC_PREVIEWS_COL, token));
+    const snap = await get(ref(rtdb, `${PUBLIC_PREVIEWS_COL}/${token}`));
     if (snap.exists()) {
-      prospect = snap.data() as ProspectPreview;
+      prospect = snap.val() as ProspectPreview;
     }
   } catch {
     // Continue to query / local fallback
@@ -795,14 +935,15 @@ export async function loadPublicPreviewByToken(
 
   if (!prospect) {
     try {
-      const qSnap = await getDocs(
-        query(collection(db, PROSPECTS_COL), where('token', '==', token))
+      const qSnap = await get(
+        query(ref(rtdb, PROSPECTS_COL), orderByChild('token'), equalTo(token))
       );
-      if (!qSnap.empty) {
-        prospect = qSnap.docs[0].data() as ProspectPreview;
+      if (qSnap.exists()) {
+        const val = qSnap.val() as Record<string, ProspectPreview>;
+        prospect = Object.values(val)[0] ?? null;
       }
     } catch {
-      // Ignore if Firestore rules restrict
+      // Ignore if .indexOn is not configured
     }
   }
 
@@ -823,7 +964,7 @@ export async function loadPublicPreviewByToken(
   const isExpired = Boolean(prospect.revoked) || now >= prospect.expiresAt;
   if (isExpired) {
     if (prospect.temporary) {
-      void deleteDoc(doc(db, PUBLIC_PREVIEWS_COL, token)).catch(() => undefined);
+      void remove(ref(rtdb, `${PUBLIC_PREVIEWS_COL}/${token}`)).catch(() => undefined);
     }
     return {
       found: true,
@@ -855,14 +996,26 @@ export async function saveProspectPreview(
   }>('/api/prospects', idToken, {
     method: 'POST',
     body: JSON.stringify(preview),
-  });
+  }).catch(
+    () =>
+      ({ available: false }) as OptionalApiResponse<{
+        prospect: ProspectPreview;
+        event: ProspectHistoryEvent;
+      }>
+  );
 
   if (serverRes.available) {
-    if (serverRes.data.prospect.htmlContent.length <= MAX_FIRESTORE_HTML_CHARS) {
+    if (serverRes.data.prospect.htmlContent.length <= MAX_RTDB_HTML_CHARS) {
       mirrorInBackground([
-        setDoc(doc(db, PUBLIC_PREVIEWS_COL, serverRes.data.prospect.token), serverRes.data.prospect),
-        setDoc(doc(db, PROSPECTS_COL, serverRes.data.prospect.id), serverRes.data.prospect),
-        setDoc(doc(db, HISTORY_COL, serverRes.data.event.id), serverRes.data.event),
+        set(
+          ref(rtdb, `${PUBLIC_PREVIEWS_COL}/${serverRes.data.prospect.token}`),
+          serverRes.data.prospect
+        ),
+        set(
+          ref(rtdb, `${PROSPECTS_COL}/${serverRes.data.prospect.id}`),
+          serverRes.data.prospect
+        ),
+        set(ref(rtdb, `${HISTORY_COL}/${serverRes.data.event.id}`), serverRes.data.event),
       ]);
     }
     return serverRes.data;
@@ -903,11 +1056,11 @@ export async function saveProspectPreview(
 
   await withTimeout<unknown>(
     Promise.allSettled([
-      setDoc(doc(db, PUBLIC_PREVIEWS_COL, prospect.token), prospect),
-      setDoc(doc(db, PROSPECTS_COL, prospect.id), prospect),
-      setDoc(doc(db, HISTORY_COL, event.id), event),
+      set(ref(rtdb, `${PUBLIC_PREVIEWS_COL}/${prospect.token}`), prospect),
+      set(ref(rtdb, `${PROSPECTS_COL}/${prospect.id}`), prospect),
+      set(ref(rtdb, `${HISTORY_COL}/${event.id}`), event),
     ]),
-    2000,
+    2500,
     []
   );
 
@@ -925,30 +1078,36 @@ export async function extendProspectTimer(
   }>(`/api/previews/${encodeURIComponent(token)}/timer`, idToken, {
     method: 'PATCH',
     body: JSON.stringify({ addMinutes }),
-  });
+  }).catch(
+    () =>
+      ({ available: false }) as OptionalApiResponse<{
+        prospect: ProspectPreview;
+        event: ProspectHistoryEvent;
+      }>
+  );
 
   if (serverRes.available) {
     mirrorInBackground([
-      updateDoc(doc(db, PUBLIC_PREVIEWS_COL, token), {
+      update(ref(rtdb, `${PUBLIC_PREVIEWS_COL}/${token}`), {
         expiresAt: serverRes.data.prospect.expiresAt,
         revoked: false,
         status: serverRes.data.prospect.status,
       }),
-      updateDoc(doc(db, PROSPECTS_COL, serverRes.data.prospect.id), {
+      update(ref(rtdb, `${PROSPECTS_COL}/${serverRes.data.prospect.id}`), {
         expiresAt: serverRes.data.prospect.expiresAt,
         revoked: false,
         status: serverRes.data.prospect.status,
       }),
-      setDoc(doc(db, HISTORY_COL, serverRes.data.event.id), serverRes.data.event),
+      set(ref(rtdb, `${HISTORY_COL}/${serverRes.data.event.id}`), serverRes.data.event),
     ]);
     return serverRes.data;
   }
 
-  const snap = await getDoc(doc(db, PUBLIC_PREVIEWS_COL, token));
+  const snap = await get(ref(rtdb, `${PUBLIC_PREVIEWS_COL}/${token}`));
   if (!snap.exists()) {
     throw new Error('Prévia não encontrada.');
   }
-  const current = snap.data() as ProspectPreview;
+  const current = snap.val() as ProspectPreview;
   const base = Math.max(Date.now(), current.expiresAt);
   const nextStatus: ProspectStatus =
     current.status === 'expirado'
@@ -977,17 +1136,17 @@ export async function extendProspectTimer(
 
   await withTimeout<unknown>(
     Promise.allSettled([
-      updateDoc(doc(db, PUBLIC_PREVIEWS_COL, token), {
+      update(ref(rtdb, `${PUBLIC_PREVIEWS_COL}/${token}`), {
         expiresAt: updated.expiresAt,
         revoked: false,
         status: updated.status,
       }),
-      updateDoc(doc(db, PROSPECTS_COL, updated.id), {
+      update(ref(rtdb, `${PROSPECTS_COL}/${updated.id}`), {
         expiresAt: updated.expiresAt,
         revoked: false,
         status: updated.status,
       }),
-      setDoc(doc(db, HISTORY_COL, event.id), event),
+      set(ref(rtdb, `${HISTORY_COL}/${event.id}`), event),
     ]),
     2000,
     []
@@ -1005,25 +1164,31 @@ export async function revokeProspectPreview(
     event: ProspectHistoryEvent;
   }>(`/api/previews/${encodeURIComponent(token)}/revoke`, idToken, {
     method: 'POST',
-  });
+  }).catch(
+    () =>
+      ({ available: false }) as OptionalApiResponse<{
+        prospect: ProspectPreview;
+        event: ProspectHistoryEvent;
+      }>
+  );
 
   if (serverRes.available) {
     mirrorInBackground([
-      updateDoc(doc(db, PROSPECTS_COL, serverRes.data.prospect.id), {
+      update(ref(rtdb, `${PROSPECTS_COL}/${serverRes.data.prospect.id}`), {
         revoked: true,
         status: 'expirado',
       }),
-      deleteDoc(doc(db, PUBLIC_PREVIEWS_COL, token)),
-      setDoc(doc(db, HISTORY_COL, serverRes.data.event.id), serverRes.data.event),
+      remove(ref(rtdb, `${PUBLIC_PREVIEWS_COL}/${token}`)),
+      set(ref(rtdb, `${HISTORY_COL}/${serverRes.data.event.id}`), serverRes.data.event),
     ]);
     return serverRes.data;
   }
 
-  const snap = await getDoc(doc(db, PUBLIC_PREVIEWS_COL, token));
+  const snap = await get(ref(rtdb, `${PUBLIC_PREVIEWS_COL}/${token}`));
   if (!snap.exists()) {
     throw new Error('Prévia não encontrada.');
   }
-  const current = snap.data() as ProspectPreview;
+  const current = snap.val() as ProspectPreview;
   const updated: ProspectPreview = {
     ...current,
     revoked: true,
@@ -1044,13 +1209,13 @@ export async function revokeProspectPreview(
 
   await withTimeout<unknown>(
     Promise.allSettled([
-      deleteDoc(doc(db, PUBLIC_PREVIEWS_COL, token)),
-      updateDoc(doc(db, PROSPECTS_COL, updated.id), {
+      remove(ref(rtdb, `${PUBLIC_PREVIEWS_COL}/${token}`)),
+      update(ref(rtdb, `${PROSPECTS_COL}/${updated.id}`), {
         revoked: true,
         status: updated.status,
         expiresAt: updated.expiresAt,
       }),
-      setDoc(doc(db, HISTORY_COL, event.id), event),
+      set(ref(rtdb, `${HISTORY_COL}/${event.id}`), event),
     ]),
     2000,
     []
@@ -1077,15 +1242,17 @@ export async function logProspectEvent(
       method: 'POST',
       body: JSON.stringify(payload),
     }
+  ).catch(
+    () => ({ available: false }) as OptionalApiResponse<{ event: ProspectHistoryEvent }>
   );
 
   if (serverRes.available) {
     const tasks: Array<Promise<unknown>> = [
-      setDoc(doc(db, HISTORY_COL, serverRes.data.event.id), serverRes.data.event),
+      set(ref(rtdb, `${HISTORY_COL}/${serverRes.data.event.id}`), serverRes.data.event),
     ];
     if (payload.status) {
       tasks.push(
-        updateDoc(doc(db, PROSPECTS_COL, payload.prospectId), {
+        update(ref(rtdb, `${PROSPECTS_COL}/${payload.prospectId}`), {
           status: payload.status,
         })
       );
@@ -1107,9 +1274,9 @@ export async function logProspectEvent(
   };
 
   try {
-    await setDoc(doc(db, HISTORY_COL, event.id), event);
+    await set(ref(rtdb, `${HISTORY_COL}/${event.id}`), event);
     if (payload.status) {
-      await updateDoc(doc(db, PROSPECTS_COL, payload.prospectId), {
+      await update(ref(rtdb, `${PROSPECTS_COL}/${payload.prospectId}`), {
         status: payload.status,
       });
     }

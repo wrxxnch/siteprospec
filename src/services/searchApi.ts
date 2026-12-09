@@ -156,10 +156,21 @@ function extractPlaceFromPayload(
     });
   }
 
-  const initialPhotos: string[] = [];
-  if (typeof rawPlace.thumbnail === 'string' && rawPlace.thumbnail.startsWith('http')) {
-    initialPhotos.push(rawPlace.thumbnail);
+  let initialPhotos: string[] = [];
+  for (const field of [
+    rawPlace.thumbnail,
+    rawPlace.serpapi_thumbnail,
+    rawPlace.photo,
+  ]) {
+    if (typeof field === 'string') {
+      const normalized = normalizePhotoUrl(field);
+      if (normalized && !initialPhotos.includes(normalized)) {
+        initialPhotos.push(normalized);
+      }
+    }
   }
+  initialPhotos = collectDedupedPhotos(rawPlace.photos, initialPhotos);
+  initialPhotos = collectDedupedPhotos(rawPlace.images, initialPhotos);
 
   return {
     placeId,
@@ -183,6 +194,16 @@ function extractPlaceFromPayload(
   };
 }
 
+function normalizePhotoUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const normalized = trimmed.startsWith('//') ? `https:${trimmed}` : trimmed;
+  return normalized.startsWith('http://') || normalized.startsWith('https://')
+    ? normalized
+    : null;
+}
+
 function collectDedupedPhotos(
   rawPhotos: unknown,
   existing: string[] = []
@@ -192,14 +213,18 @@ function collectDedupedPhotos(
 
   if (Array.isArray(rawPhotos)) {
     for (const item of rawPhotos) {
-      if (!item || typeof item !== 'object') continue;
-      const obj = item as Record<string, unknown>;
-      const candidate =
-        typeof obj.image === 'string' && obj.image.startsWith('http')
-          ? obj.image
-          : typeof obj.thumbnail === 'string' && obj.thumbnail.startsWith('http')
-            ? obj.thumbnail
-            : null;
+      let candidate: string | null = null;
+      if (typeof item === 'string') {
+        candidate = normalizePhotoUrl(item);
+      } else if (item && typeof item === 'object') {
+        const obj = item as Record<string, unknown>;
+        candidate =
+          normalizePhotoUrl(obj.image) ||
+          normalizePhotoUrl(obj.original) ||
+          normalizePhotoUrl(obj.url) ||
+          normalizePhotoUrl(obj.photo) ||
+          normalizePhotoUrl(obj.thumbnail);
+      }
       if (candidate && !seen.has(candidate)) {
         seen.add(candidate);
         result.push(candidate);
@@ -269,7 +294,10 @@ export async function fetchGoogleMapsPlace(
 
     if (rawPlace) {
       placeData = extractPlaceFromPayload(rawPlace, parsed.normalizedUrl);
-      placeData.photos = collectDedupedPhotos(payload.photos, placeData.photos);
+      placeData.photos = collectDedupedPhotos(
+        payload.photos ?? payload.images,
+        placeData.photos
+      );
     }
   }
 
@@ -322,7 +350,10 @@ export async function fetchGoogleMapsPlace(
             ...placeData,
             ...enriched,
             name: enriched.name || placeData.name,
-            photos: collectDedupedPhotos(detailPayload.photos, placeData.photos),
+            photos: collectDedupedPhotos(
+              detailPayload.photos ?? detailPayload.images,
+              placeData.photos
+            ),
           };
         }
       } catch {
@@ -348,7 +379,10 @@ export async function fetchGoogleMapsPlace(
       else if (placeData.dataId) photoParams.data_id = placeData.dataId;
 
       const photoPayload = await callSearchApi(photoParams, searchApiKey);
-      placeData.photos = collectDedupedPhotos(photoPayload.photos, placeData.photos);
+      placeData.photos = collectDedupedPhotos(
+        photoPayload.photos ?? photoPayload.images,
+        placeData.photos
+      );
     } catch (err) {
       // Keep place data even if photos lookup fails
       placeData.photoFetchError =
