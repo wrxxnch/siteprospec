@@ -247,6 +247,43 @@ function SiteProspecApp() {
     setHistory([]);
   }
 
+  async function handleRetryAccess() {
+    const current = auth.currentUser;
+    if (!current || !current.email) return;
+    setAuthError(null);
+    setAuthLoading(true);
+    try {
+      const idToken = await current.getIdToken(true);
+      const email = normalizeEmail(current.email);
+      const access = await verifyUserAccess(email, idToken);
+      setAllowedUsers(access.allowedUsers);
+      setFirestoreWarning(access.firestoreWarning || null);
+      if (!access.authorized) {
+        setSession(null);
+        setUnauthorizedEmail(email);
+        return;
+      }
+      const nextSession: AuthSession = {
+        uid: current.uid,
+        email,
+        displayName: current.displayName || email.split('@')[0],
+        photoURL: current.photoURL || '',
+        role: access.role,
+        authorized: true,
+        idToken,
+      };
+      setUnauthorizedEmail(null);
+      setSession(nextSession);
+      void hydrateWorkspace(nextSession);
+    } catch (err) {
+      setAuthError(
+        err instanceof Error ? err.message : 'Erro ao verificar acesso.'
+      );
+    } finally {
+      setAuthLoading(false);
+    }
+  }
+
   function handleSelectTemplate(tpl: SiteTemplate) {
     setSelectedTemplateId(tpl.id);
     setSelectedLayout(tpl.layout);
@@ -490,6 +527,7 @@ function SiteProspecApp() {
         authError={authError}
         onGoogleLogin={handleGoogleLogin}
         onLogout={handleLogout}
+        onRetryAccess={handleRetryAccess}
         allowedUsers={allowedUsers}
         onAllowedUsersChange={setAllowedUsers}
         firestoreWarning={firestoreWarning}

@@ -124,17 +124,24 @@ type OptionalApiResponse<T> =
   | { available: true; data: T }
   | { available: false };
 
+let clientFirestoreMissing = false;
+
 async function apiFetchOptional<T>(
   path: string,
   idToken?: string,
   options: RequestInit = {}
 ): Promise<OptionalApiResponse<T>> {
+  const freshToken =
+    (idToken && auth.currentUser
+      ? await auth.currentUser.getIdToken().catch(() => null)
+      : null) || idToken;
+
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...(options.headers as Record<string, string> | undefined),
   };
-  if (idToken) {
-    headers.Authorization = `Bearer ${idToken}`;
+  if (freshToken) {
+    headers.Authorization = `Bearer ${freshToken}`;
   }
 
   let res: Response;
@@ -230,36 +237,64 @@ async function withTimeout<T>(
   }
 }
 
+const FIRESTORE_MISSING_WARNING =
+  'O banco Cloud Firestore (default) ainda não foi criado no projeto Firebase gen-lang-client-0681008616. Sem o Firestore ativo, novos e-mails liberados ficam salvos apenas no servidor atual (não sincronizam entre Vercel e AI Studio).';
+
 export async function verifyUserAccess(
   email: string,
   idToken: string
 ): Promise<AccessCheckResult> {
   const normalized = normalizeEmail(email);
   let firestoreWarning: string | undefined;
+  let serverErrorMsg: string | undefined;
 
-  const firestorePromise = getDocs(collection(db, ALLOWED_USERS_COL))
-    .then((snap) => snap.docs.map((d) => d.data() as AllowedUser))
-    .catch((err: unknown) => {
-      firestoreWarning =
-        err instanceof Error ? err.message : 'Firestore indisponível para leitura direta.';
-      return [] as AllowedUser[];
-    });
+  const firestorePromise = clientFirestoreMissing
+    ? Promise.resolve([] as AllowedUser[])
+    : Promise.all([
+        getDocs(collection(db, ALLOWED_USERS_COL))
+          .then((snap) => snap.docs.map((d) => d.data() as AllowedUser))
+          .catch((err: unknown) => {
+            const msg = err instanceof Error ? err.message : '';
+            if (msg.includes('does not exist') || msg.includes('NOT_FOUND')) {
+              clientFirestoreMissing = true;
+              firestoreWarning = FIRESTORE_MISSING_WARNING;
+            } else if (msg) {
+              firestoreWarning = msg;
+            }
+            return [] as AllowedUser[];
+          }),
+        getDoc(doc(db, ALLOWED_USERS_COL, normalized))
+          .then((snap) => (snap.exists() ? [snap.data() as AllowedUser] : []))
+          .catch(() => [] as AllowedUser[]),
+      ]).then(([list, own]) => [...list, ...own]);
 
   const serverPromise = apiFetchOptional<{
     authorized: boolean;
     role: 'root_admin' | 'admin' | 'operator';
     allowedUsers: AllowedUser[];
+    firestoreMissing?: boolean;
   }>('/api/auth/session', idToken, {
     method: 'POST',
     body: JSON.stringify({}),
   })
     .then((r) => (r.available ? r.data : null))
-    .catch(() => null);
+    .catch((err: unknown) => {
+      serverErrorMsg =
+        err instanceof Error ? err.message : 'Erro ao validar sessão no servidor.';
+      return null;
+    });
 
   const [allowedUsersFromFs, serverRes] = await Promise.all([
-    withTimeout(firestorePromise, 1500, [] as AllowedUser[]),
+    withTimeout(firestorePromise, 900, [] as AllowedUser[]),
     serverPromise,
   ]);
+
+  if (serverRes?.firestoreMissing) {
+    clientFirestoreMissing = true;
+    firestoreWarning = FIRESTORE_MISSING_WARNING;
+  } else if (serverErrorMsg && !firestoreWarning) {
+    firestoreWarning = serverErrorMsg;
+  }
 
   const mergedMap = new Map<string, AllowedUser>();
   for (const u of [...allowedUsersFromFs, ...(serverRes?.allowedUsers ?? [])]) {
@@ -282,22 +317,38 @@ export async function verifyUserAccess(
     };
   }
 
+  const foundInList = allowedUsers.find(
+    (u) => normalizeEmail(u.email) === normalized && u.active
+  );
+
   if (serverRes) {
+    if (serverRes.authorized) {
+      return {
+        authorized: true,
+        role: serverRes.role,
+        allowedUsers,
+        firestoreWarning,
+      };
+    }
+    if (foundInList) {
+      return {
+        authorized: true,
+        role: foundInList.role,
+        allowedUsers,
+        firestoreWarning,
+      };
+    }
     return {
-      authorized: serverRes.authorized,
+      authorized: false,
       role: serverRes.role,
       allowedUsers,
       firestoreWarning,
     };
   }
 
-  const found = allowedUsers.find(
-    (u) => normalizeEmail(u.email) === normalized && u.active
-  );
-
   return {
-    authorized: Boolean(found),
-    role: found?.role ?? 'operator',
+    authorized: Boolean(foundInList),
+    role: foundInList?.role ?? 'operator',
     allowedUsers,
     firestoreWarning,
   };
@@ -312,17 +363,21 @@ async function fetchAllowedUsersFromFirestore(): Promise<AllowedUser[]> {
 }
 
 export async function listAllowedUsers(idToken: string): Promise<AllowedUser[]> {
-  const firestorePromise = fetchAllowedUsersFromFirestore().catch(
-    () => [] as AllowedUser[]
-  );
+  const firestorePromise = clientFirestoreMissing
+    ? Promise.resolve([] as AllowedUser[])
+    : fetchAllowedUsersFromFirestore().catch(() => [] as AllowedUser[]);
 
   const [firestoreList, serverRes] = await Promise.all([
     withTimeout(firestorePromise, 1500, [] as AllowedUser[]),
-    apiFetchOptional<{ allowedUsers: AllowedUser[] }>(
+    apiFetchOptional<{ allowedUsers: AllowedUser[]; firestoreMissing?: boolean }>(
       '/api/admin/allowed-users',
       idToken
     ),
   ]);
+
+  if (serverRes.available && serverRes.data.firestoreMissing) {
+    clientFirestoreMissing = true;
+  }
 
   const serverUsers = serverRes.available ? serverRes.data.allowedUsers : [];
   const map = new Map<string, AllowedUser>();
@@ -357,17 +412,21 @@ export async function addAllowedUser(
     note: payload.note?.trim() || '',
   };
 
-  const serverRes = await apiFetchOptional<{ allowedUsers: AllowedUser[] }>(
-    '/api/admin/allowed-users',
-    idToken,
-    {
-      method: 'POST',
-      body: JSON.stringify(record),
-    }
-  );
+  const serverRes = await apiFetchOptional<{
+    allowedUsers: AllowedUser[];
+    firestoreMissing?: boolean;
+  }>('/api/admin/allowed-users', idToken, {
+    method: 'POST',
+    body: JSON.stringify(record),
+  });
 
   if (serverRes.available) {
-    mirrorInBackground([setDoc(doc(db, ALLOWED_USERS_COL, email), record)]);
+    if (serverRes.data.firestoreMissing) {
+      clientFirestoreMissing = true;
+    }
+    if (!clientFirestoreMissing) {
+      mirrorInBackground([setDoc(doc(db, ALLOWED_USERS_COL, email), record)]);
+    }
     return serverRes.data.allowedUsers;
   }
 
@@ -406,19 +465,23 @@ export async function toggleAllowedUser(
     throw new Error('Não é possível alterar o status de um Admin Raiz.');
   }
 
-  const serverRes = await apiFetchOptional<{ allowedUsers: AllowedUser[] }>(
-    `/api/admin/allowed-users/${encodeURIComponent(normalized)}`,
-    idToken,
-    {
-      method: 'PATCH',
-      body: JSON.stringify({ active }),
-    }
-  );
+  const serverRes = await apiFetchOptional<{
+    allowedUsers: AllowedUser[];
+    firestoreMissing?: boolean;
+  }>(`/api/admin/allowed-users/${encodeURIComponent(normalized)}`, idToken, {
+    method: 'PATCH',
+    body: JSON.stringify({ active }),
+  });
 
   if (serverRes.available) {
-    mirrorInBackground([
-      updateDoc(doc(db, ALLOWED_USERS_COL, normalized), { active }),
-    ]);
+    if (serverRes.data.firestoreMissing) {
+      clientFirestoreMissing = true;
+    }
+    if (!clientFirestoreMissing) {
+      mirrorInBackground([
+        updateDoc(doc(db, ALLOWED_USERS_COL, normalized), { active }),
+      ]);
+    }
     return serverRes.data.allowedUsers;
   }
 
@@ -452,16 +515,20 @@ export async function removeAllowedUser(
     throw new Error('Não é possível remover um Admin Raiz.');
   }
 
-  const serverRes = await apiFetchOptional<{ allowedUsers: AllowedUser[] }>(
-    `/api/admin/allowed-users/${encodeURIComponent(normalized)}`,
-    idToken,
-    {
-      method: 'DELETE',
-    }
-  );
+  const serverRes = await apiFetchOptional<{
+    allowedUsers: AllowedUser[];
+    firestoreMissing?: boolean;
+  }>(`/api/admin/allowed-users/${encodeURIComponent(normalized)}`, idToken, {
+    method: 'DELETE',
+  });
 
   if (serverRes.available) {
-    mirrorInBackground([deleteDoc(doc(db, ALLOWED_USERS_COL, normalized))]);
+    if (serverRes.data.firestoreMissing) {
+      clientFirestoreMissing = true;
+    }
+    if (!clientFirestoreMissing) {
+      mirrorInBackground([deleteDoc(doc(db, ALLOWED_USERS_COL, normalized))]);
+    }
     return serverRes.data.allowedUsers;
   }
 
@@ -490,18 +557,23 @@ export async function loadProspectsAndHistory(idToken: string): Promise<{
   prospects: ProspectPreview[];
   history: ProspectHistoryEvent[];
 }> {
-  const fsPromise = Promise.all([
-    getDocs(query(collection(db, PROSPECTS_COL), orderBy('createdAt', 'desc'))),
-    getDocs(query(collection(db, HISTORY_COL), orderBy('timestamp', 'desc'))),
-  ])
-    .then(([pSnap, hSnap]) => ({
-      prospects: pSnap.docs.map((d) => d.data() as ProspectPreview),
-      history: hSnap.docs.map((d) => d.data() as ProspectHistoryEvent),
-    }))
-    .catch(() => ({
-      prospects: [] as ProspectPreview[],
-      history: [] as ProspectHistoryEvent[],
-    }));
+  const fsPromise = clientFirestoreMissing
+    ? Promise.resolve({
+        prospects: [] as ProspectPreview[],
+        history: [] as ProspectHistoryEvent[],
+      })
+    : Promise.all([
+        getDocs(query(collection(db, PROSPECTS_COL), orderBy('createdAt', 'desc'))),
+        getDocs(query(collection(db, HISTORY_COL), orderBy('timestamp', 'desc'))),
+      ])
+        .then(([pSnap, hSnap]) => ({
+          prospects: pSnap.docs.map((d) => d.data() as ProspectPreview),
+          history: hSnap.docs.map((d) => d.data() as ProspectHistoryEvent),
+        }))
+        .catch(() => ({
+          prospects: [] as ProspectPreview[],
+          history: [] as ProspectHistoryEvent[],
+        }));
 
   const [fsData, serverRes] = await Promise.all([
     withTimeout(fsPromise, 1500, {

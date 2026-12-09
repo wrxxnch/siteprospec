@@ -118,9 +118,8 @@ export function AccessControlView({
       </div>
 
       {firestoreWarning && (
-        <div className="p-3.5 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg text-xs text-amber-900 dark:text-amber-200">
-          Sincronização direta com Firestore retornou aviso ({firestoreWarning}). O
-          controle de acesso segue ativo via servidor autenticado.
+        <div className="p-3.5 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
+          {firestoreWarning}
         </div>
       )}
 

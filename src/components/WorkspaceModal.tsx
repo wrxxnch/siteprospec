@@ -24,6 +24,7 @@ interface WorkspaceModalProps {
   authError: string | null;
   onGoogleLogin: () => void;
   onLogout: () => void;
+  onRetryAccess?: () => void;
   allowedUsers: AllowedUser[];
   onAllowedUsersChange: (users: AllowedUser[]) => void;
   firestoreWarning: string | null;
@@ -43,6 +44,7 @@ export function WorkspaceModal({
   authError,
   onGoogleLogin,
   onLogout,
+  onRetryAccess,
   allowedUsers,
   onAllowedUsersChange,
   firestoreWarning,
@@ -172,13 +174,30 @@ export function WorkspaceModal({
                     não está na lista de acesso liberado pelos administradores raiz (
                     <span className="font-mono">{ROOT_ADMIN_EMAILS.join(', ')}</span>).
                   </p>
-                  <button
-                    type="button"
-                    onClick={onLogout}
-                    className="w-full px-4 py-2 text-xs font-semibold text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                  >
-                    Sair e entrar com outra conta Google
-                  </button>
+                  {firestoreWarning && (
+                    <div className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed">
+                      {firestoreWarning}
+                    </div>
+                  )}
+                  <div className="flex flex-col gap-2">
+                    {onRetryAccess && (
+                      <button
+                        type="button"
+                        disabled={authLoading}
+                        onClick={onRetryAccess}
+                        className="w-full px-4 py-2 text-xs font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-60 cursor-pointer"
+                      >
+                        {authLoading ? 'Verificando...' : 'Verificar acesso novamente'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={onLogout}
+                      className="w-full px-4 py-2 text-xs font-semibold text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      Sair e entrar com outra conta Google
+                    </button>
+                  </div>
                 </>
               ) : (
                 <>

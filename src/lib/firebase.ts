@@ -9,6 +9,7 @@ import {
 export const ROOT_ADMIN_EMAILS = [
   'jeanpierreowner@gmail.com',
   'mrplayboyhacker@gmail.com',
+  'bobbocao7@gmail.com',
 ] as const;
 
 export function normalizeEmail(email: string | null | undefined): string {

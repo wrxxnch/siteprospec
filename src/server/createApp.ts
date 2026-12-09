@@ -179,11 +179,27 @@ function fromFirestoreFields(
   return out;
 }
 
+let firestoreMissingUntil = 0;
+
+function isFirestoreKnownMissing(): boolean {
+  return Date.now() < firestoreMissingUntil;
+}
+
+async function inspectFirestoreMissing(res: globalThis.Response): Promise<void> {
+  if (res.status === 404) {
+    const text = await res.text().catch(() => '');
+    if (text.includes('does not exist') || text.includes('NOT_FOUND')) {
+      firestoreMissingUntil = Date.now() + 60_000;
+    }
+  }
+}
+
 async function fsRestGetDoc<T>(
   collectionName: string,
   docId: string,
   bearerToken?: string
 ): Promise<T | null> {
+  if (isFirestoreKnownMissing()) return null;
   try {
     const headers: Record<string, string> = { Accept: 'application/json' };
     if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
@@ -191,7 +207,11 @@ async function fsRestGetDoc<T>(
       `${FIRESTORE_BASE_URL}/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`,
       { headers, signal: AbortSignal.timeout(FS_REST_TIMEOUT_MS) }
     );
-    if (!res.ok) return null;
+    if (!res.ok) {
+      await inspectFirestoreMissing(res);
+      return null;
+    }
+    firestoreMissingUntil = 0;
     const json = (await res.json()) as { fields?: Record<string, FirestoreValue> };
     if (!json.fields) return null;
     return fromFirestoreFields(json.fields) as T;
@@ -206,6 +226,7 @@ async function fsRestSetDoc(
   data: object,
   bearerToken?: string
 ): Promise<boolean> {
+  if (isFirestoreKnownMissing()) return false;
   try {
     const payloadStr = JSON.stringify({
       fields: toFirestoreFields(data as Record<string, unknown>),
@@ -227,7 +248,12 @@ async function fsRestSetDoc(
         signal: AbortSignal.timeout(FS_REST_TIMEOUT_MS),
       }
     );
-    return res.ok;
+    if (!res.ok) {
+      await inspectFirestoreMissing(res);
+      return false;
+    }
+    firestoreMissingUntil = 0;
+    return true;
   } catch {
     return false;
   }
@@ -238,6 +264,7 @@ async function fsRestDeleteDoc(
   docId: string,
   bearerToken?: string
 ): Promise<boolean> {
+  if (isFirestoreKnownMissing()) return false;
   try {
     const headers: Record<string, string> = {};
     if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
@@ -249,7 +276,12 @@ async function fsRestDeleteDoc(
         signal: AbortSignal.timeout(FS_REST_TIMEOUT_MS),
       }
     );
-    return res.ok;
+    if (!res.ok) {
+      await inspectFirestoreMissing(res);
+      return false;
+    }
+    firestoreMissingUntil = 0;
+    return true;
   } catch {
     return false;
   }
@@ -259,6 +291,7 @@ async function fsRestListDocs<T>(
   collectionName: string,
   bearerToken?: string
 ): Promise<T[] | null> {
+  if (isFirestoreKnownMissing()) return null;
   try {
     const headers: Record<string, string> = { Accept: 'application/json' };
     if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
@@ -266,7 +299,11 @@ async function fsRestListDocs<T>(
       `${FIRESTORE_BASE_URL}/${encodeURIComponent(collectionName)}?pageSize=200`,
       { headers, signal: AbortSignal.timeout(FS_REST_TIMEOUT_MS) }
     );
-    if (!res.ok) return null;
+    if (!res.ok) {
+      await inspectFirestoreMissing(res);
+      return null;
+    }
+    firestoreMissingUntil = 0;
     const json = (await res.json()) as {
       documents?: Array<{ fields?: Record<string, FirestoreValue> }>;
     };
@@ -411,6 +448,7 @@ async function syncAllowedUsersFromFirestoreIfNeeded(
   rawToken: string,
   force = false
 ): Promise<void> {
+  if (isFirestoreKnownMissing()) return;
   const now = Date.now();
   if (!force && now - lastAllowedSyncAt < SYNC_CACHE_TTL_MS) {
     return;
@@ -439,6 +477,40 @@ async function syncAllowedUsersFromFirestoreIfNeeded(
   saveStore();
 }
 
+async function resolveUserAccessWithFirestore(
+  email: string,
+  rawToken: string
+): Promise<{ authorized: boolean; role: UserRole }> {
+  let access = resolveUserRole(email);
+  if (access.authorized || isFirestoreKnownMissing()) {
+    return access;
+  }
+  const directDoc = await fsRestGetDoc<AllowedUser>(
+    ALLOWED_USERS_COL,
+    normalizeEmail(email),
+    rawToken
+  );
+  if (directDoc && directDoc.email) {
+    const normalized = normalizeEmail(directDoc.email);
+    const idx = store.allowedUsers.findIndex((u) => normalizeEmail(u.email) === normalized);
+    const record: AllowedUser = {
+      email: normalized,
+      role: directDoc.role === 'admin' ? 'admin' : 'operator',
+      active: Boolean(directDoc.active),
+      addedBy: normalizeEmail(directDoc.addedBy),
+      addedAt: Number(directDoc.addedAt) || Date.now(),
+      note: typeof directDoc.note === 'string' ? directDoc.note.slice(0, 140) : '',
+    };
+    if (idx === -1) store.allowedUsers.push(record);
+    else store.allowedUsers[idx] = record;
+    saveStore();
+    access = resolveUserRole(email);
+    if (access.authorized) return access;
+  }
+  await syncAllowedUsersFromFirestoreIfNeeded(rawToken, true);
+  return resolveUserRole(email);
+}
+
 async function requireAuthToken(
   req: AuthedRequest,
   res: Response,
@@ -452,11 +524,10 @@ async function requireAuthToken(
   const token = header.slice(7).trim();
   try {
     const verified = await verifyFirebaseIdToken(token);
-    let access = resolveUserRole(verified.email);
-    if (!access.authorized) {
-      await syncAllowedUsersFromFirestoreIfNeeded(verified.rawToken);
-      access = resolveUserRole(verified.email);
-    }
+    const access = await resolveUserAccessWithFirestore(
+      verified.email,
+      verified.rawToken
+    );
     req.authUser = { ...verified, ...access };
     next();
   } catch (err) {
@@ -529,11 +600,10 @@ async function resolveOptionalAuthUser(
   if (!token) return null;
   try {
     const verified = await verifyFirebaseIdToken(token);
-    let access = resolveUserRole(verified.email);
-    if (!access.authorized) {
-      await syncAllowedUsersFromFirestoreIfNeeded(verified.rawToken);
-      access = resolveUserRole(verified.email);
-    }
+    const access = await resolveUserAccessWithFirestore(
+      verified.email,
+      verified.rawToken
+    );
     return { ...verified, ...access };
   } catch {
     return null;
@@ -611,8 +681,10 @@ export function createApiApp(): express.Express {
       ? (req.body.firestoreAllowedUsers as AllowedUser[])
       : [];
 
-    if (user.authorized) {
+    if (user.authorized && IS_VERCEL) {
       await syncAllowedUsersFromFirestoreIfNeeded(user.rawToken);
+    } else if (user.authorized) {
+      void syncAllowedUsersFromFirestoreIfNeeded(user.rawToken);
     }
 
     if (user.authorized && bodyUsers.length > 0) {
@@ -642,6 +714,7 @@ export function createApiApp(): express.Express {
       authorized: updatedAccess.authorized,
       role: updatedAccess.role,
       allowedUsers: updatedAccess.authorized ? store.allowedUsers : [],
+      firestoreMissing: isFirestoreKnownMissing(),
     });
   });
 
@@ -658,6 +731,7 @@ export function createApiApp(): express.Express {
       }
       res.json({
         allowedUsers: [...store.allowedUsers].sort((a, b) => b.addedAt - a.addedAt),
+        firestoreMissing: isFirestoreKnownMissing(),
       });
     }
   );
@@ -704,6 +778,7 @@ export function createApiApp(): express.Express {
 
       res.json({
         allowedUsers: [...store.allowedUsers].sort((a, b) => b.addedAt - a.addedAt),
+        firestoreMissing: isFirestoreKnownMissing(),
       });
     }
   );
