@@ -1,4 +1,9 @@
 import type { HtmlTemplateExample } from '../types/siteprospec.js';
+import {
+  parseSafeVideoSource,
+  renderVideoHtmlBlock,
+  sanitizeVideoUrls,
+} from './videoEmbed.js';
 
 export interface CustomHtmlTemplateData {
   businessName: string;
@@ -12,6 +17,7 @@ export interface CustomHtmlTemplateData {
   website?: string;
   country?: string;
   photos: string[];
+  videos?: string[];
 }
 
 export const CUSTOM_HTML_EXAMPLE = `<!doctype html>
@@ -381,6 +387,14 @@ export function renderCustomHtmlTemplate(
   data: CustomHtmlTemplateData
 ): string {
   const photos = (data.photos || []).map(safeImageUrl).filter(Boolean).slice(0, 12);
+  const videos = sanitizeVideoUrls(data.videos || [], 6);
+  const parsedVideos = videos
+    .map((v, index) => ({
+      raw: v,
+      parsed: parseSafeVideoSource(v),
+      index,
+    }))
+    .filter((item): item is { raw: string; parsed: NonNullable<ReturnType<typeof parseSafeVideoSource>>; index: number } => Boolean(item.parsed));
   const rating =
     typeof data.rating === 'number' && Number.isFinite(data.rating)
       ? data.rating.toFixed(1)
@@ -410,7 +424,7 @@ export function renderCustomHtmlTemplate(
   };
 
   const rendered = template.replace(
-    /\$(nomeempresa|location|telefone|instagram|categoria|type|avaliacao|rating|avaliacoes|reviews|horario|open_state|website|pais|country|latitude|longitude|fotos|foto(?:1[0-2]|[1-9]))\b/g,
+    /\$(nomeempresa|location|telefone|instagram|categoria|type|avaliacao|rating|avaliacoes|reviews|horario|open_state|website|pais|country|latitude|longitude|fotos|foto(?:1[0-2]|[1-9])|videos|video[1-6])\b/g,
     (token, key: string) => {
       if (key === 'fotos') {
         return photos
@@ -426,10 +440,28 @@ export function renderCustomHtmlTemplate(
         const index = Number(key.slice(4)) - 1;
         return escapeHtml(photos[index] || '');
       }
+      if (key === 'videos') {
+        return parsedVideos
+          .map(({ raw, index }) =>
+            renderVideoHtmlBlock(
+              raw,
+              `Vídeo ${index + 1} de ${data.businessName || 'estabelecimento'}`
+            )
+          )
+          .filter(Boolean)
+          .join('\n');
+      }
+      if (key.startsWith('video')) {
+        const index = Number(key.slice(5)) - 1;
+        return escapeHtml(parsedVideos[index]?.parsed.src || '');
+      }
       return values[key] ?? token;
     }
   );
 
-  // Avoid leaving broken <img src=""> tags when a local has fewer photos than placeholders
-  return rendered.replace(/<img\b[^>]*\bsrc\s*=\s*(?:""|'')[^>]*>/gi, '');
+  // Avoid leaving broken empty media tags when a place has fewer items than placeholders
+  return rendered
+    .replace(/<img\b[^>]*\bsrc\s*=\s*(?:""|'')[^>]*>/gi, '')
+    .replace(/<video\b[^>]*\bsrc\s*=\s*(?:""|'')[^>]*>(?:<\/video>)?/gi, '')
+    .replace(/<iframe\b[^>]*\bsrc\s*=\s*(?:""|'')[^>]*>(?:<\/iframe>)?/gi, '');
 }

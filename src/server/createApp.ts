@@ -1510,6 +1510,7 @@ Além do HTML, gere:
         mode: 'basico',
         firebaseSnippet: '',
         gallery: Array.isArray(p.gallery) ? p.gallery.slice(0, 12) : [],
+        videos: Array.isArray(p.videos) ? p.videos.slice(0, 6) : [],
       };
       htmlContent = buildStandaloneHtml(safeProposal);
     } else {
@@ -1753,7 +1754,7 @@ Além do HTML, gere:
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader(
       'Content-Security-Policy',
-      "sandbox allow-scripts allow-popups; default-src 'none'; script-src 'unsafe-inline' https://cdn.tailwindcss.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.tailwindcss.com; font-src https://fonts.gstatic.com data:; img-src https: http: data: blob:; connect-src 'none';"
+      "sandbox allow-scripts allow-popups; default-src 'none'; script-src 'unsafe-inline' https://cdn.tailwindcss.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.tailwindcss.com; font-src https://fonts.gstatic.com data:; img-src https: http: data: blob:; media-src https: http: data: blob:; frame-src https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com; connect-src 'none';"
     );
     res.type('html').send(prospect.htmlContent);
   });
@@ -2240,6 +2241,369 @@ Além do HTML, gere:
     } catch {
       res.json({ colors: null, swatches: [], source: 'website' });
     }
+  });
+
+  // --- SSRF-hardened Instagram profile & post media extractor ---
+  const isInstagramWebHost = (hostname: string): boolean => {
+    const h = hostname.toLowerCase().replace(/\.$/, '');
+    return h === 'instagram.com' || h === 'www.instagram.com' || h === 'm.instagram.com';
+  };
+
+  const isInstagramMediaCdnHost = (hostname: string): boolean => {
+    const h = hostname.toLowerCase().replace(/\.$/, '');
+    return (
+      isInstagramWebHost(h) ||
+      h.endsWith('.cdninstagram.com') ||
+      h === 'cdninstagram.com' ||
+      h.endsWith('.fbcdn.net') ||
+      h === 'fbcdn.net'
+    );
+  };
+
+  const assertSafeInstagramUrl = async (
+    rawUrl: string,
+    allowMediaCdn = false
+  ): Promise<URL> => {
+    const parsed = await assertSafePublicUrl(rawUrl);
+    const allowed = allowMediaCdn
+      ? isInstagramMediaCdnHost(parsed.hostname)
+      : isInstagramWebHost(parsed.hostname);
+    if (!allowed) {
+      throw new Error('Apenas URLs oficiais do Instagram são permitidas.');
+    }
+    return parsed;
+  };
+
+  const readBoundedBytes = async (
+    resp: globalThis.Response,
+    maxBytes: number
+  ): Promise<Buffer> => {
+    const reader = resp.body?.getReader();
+    if (!reader) {
+      const ab = await resp.arrayBuffer();
+      return Buffer.from(ab.slice(0, maxBytes));
+    }
+    const chunks: Buffer[] = [];
+    let total = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        const remaining = maxBytes - total;
+        if (remaining <= 0) break;
+        chunks.push(Buffer.from(value.subarray(0, remaining)));
+        total += Math.min(value.length, remaining);
+        if (total >= maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          break;
+        }
+      }
+    }
+    return Buffer.concat(chunks);
+  };
+
+  const fetchSafeInstagramBinaryAsDataUrl = async (
+    imageUrl: string,
+    maxBytes = 1_600_000
+  ): Promise<string | null> => {
+    try {
+      let currentUrl = await assertSafeInstagramUrl(imageUrl, true);
+      for (let hop = 0; hop <= 2; hop += 1) {
+        const resp = await fetch(currentUrl.toString(), {
+          method: 'GET',
+          redirect: 'manual',
+          headers: {
+            Accept: 'image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8',
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
+            Referer: 'https://www.instagram.com/',
+          },
+          signal: AbortSignal.timeout(4500),
+        });
+        if (resp.status >= 300 && resp.status < 400) {
+          const loc = resp.headers.get('location');
+          if (!loc || hop === 2) return null;
+          currentUrl = await assertSafeInstagramUrl(
+            new URL(loc, currentUrl.toString()).toString(),
+            true
+          );
+          continue;
+        }
+        if (!resp.ok) return null;
+        const ct = (resp.headers.get('content-type') || '').toLowerCase().split(';')[0].trim();
+        if (!ct.startsWith('image/')) return null;
+        const buf = await readBoundedBytes(resp, maxBytes);
+        if (!buf.length || buf.length >= maxBytes) return null;
+        return `data:${ct};base64,${buf.toString('base64')}`;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
+  const fetchSafeInstagramText = async (
+    targetUrl: string,
+    headers: Record<string, string>
+  ): Promise<{ text: string; status: number } | null> => {
+    try {
+      let currentUrl = await assertSafeInstagramUrl(targetUrl, false);
+      for (let hop = 0; hop <= 2; hop += 1) {
+        const resp = await fetch(currentUrl.toString(), {
+          method: 'GET',
+          redirect: 'manual',
+          headers,
+          signal: AbortSignal.timeout(5500),
+        });
+        if (resp.status >= 300 && resp.status < 400) {
+          const loc = resp.headers.get('location');
+          if (!loc || hop === 2) return null;
+          const next = new URL(loc, currentUrl.toString()).toString();
+          if (next.includes('/accounts/login')) {
+            return { text: '', status: 401 };
+          }
+          currentUrl = await assertSafeInstagramUrl(next, false);
+          continue;
+        }
+        const buf = await readBoundedBytes(resp, 900 * 1024);
+        return { text: buf.toString('utf8'), status: resp.status };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
+  const decodeHtmlAndJsonEscapes = (raw: string): string =>
+    raw
+      .replace(/\\u0026/gi, '&')
+      .replace(/\\\//g, '/')
+      .replace(/&amp;/gi, '&')
+      .trim();
+
+  app.post('/api/prospect/instagram-media', async (req: Request, res: Response) => {
+    const rawInput = typeof req.body?.input === 'string' ? req.body.input.trim() : '';
+    if (!rawInput || rawInput.length > 500) {
+      res.status(400).json({ error: 'Informe um @usuário ou URL do Instagram válida.' });
+      return;
+    }
+
+    const handleOnly = rawInput.match(/^@?([a-zA-Z0-9._]{1,30})$/)?.[1] || '';
+    let targetUrl = '';
+    let username = handleOnly;
+
+    if (handleOnly) {
+      targetUrl = `https://www.instagram.com/${handleOnly}/`;
+    } else {
+      let parsed: URL;
+      try {
+        const withProto = /^https?:\/\//i.test(rawInput) ? rawInput : `https://${rawInput}`;
+        parsed = await assertSafeInstagramUrl(withProto, true);
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Informe uma URL oficial do Instagram ou @usuário.',
+        });
+        return;
+      }
+
+      // Direct image URL from Instagram / Facebook CDN
+      if (!isInstagramWebHost(parsed.hostname)) {
+        const directDataUrl = await fetchSafeInstagramBinaryAsDataUrl(parsed.toString());
+        if (!directDataUrl) {
+          res.status(422).json({
+            error:
+              'Não foi possível baixar a imagem deste link do Instagram. Baixe a foto e envie o arquivo manualmente.',
+          });
+          return;
+        }
+        res.json({
+          instagramUrl: parsed.toString(),
+          username: '',
+          logoUrl: directDataUrl,
+          photos: [directDataUrl],
+          videos: [],
+        });
+        return;
+      }
+
+      targetUrl = parsed.toString();
+      const segments = parsed.pathname.split('/').filter(Boolean);
+      const reserved = new Set(['p', 'reel', 'reels', 'tv', 'stories', 'explore', 'accounts', 'api']);
+      if (segments[0] && !reserved.has(segments[0].toLowerCase())) {
+        const candidateUser = segments[0].replace(/^@/, '');
+        if (/^[a-zA-Z0-9._]{1,30}$/.test(candidateUser)) {
+          username = candidateUser;
+        }
+      }
+    }
+
+    const browserHeaders = {
+      Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7',
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
+    };
+
+    let rawLogoCandidate: string | null = null;
+    const rawPhotoCandidates: string[] = [];
+    const rawVideoCandidates: string[] = [];
+
+    const pushPhoto = (candidate?: string | null) => {
+      if (!candidate) return;
+      const decoded = decodeHtmlAndJsonEscapes(candidate);
+      if (!/^https?:\/\//i.test(decoded)) return;
+      if (!rawPhotoCandidates.includes(decoded)) {
+        rawPhotoCandidates.push(decoded);
+      }
+    };
+
+    const pushVideo = (candidate?: string | null) => {
+      if (!candidate) return;
+      const decoded = decodeHtmlAndJsonEscapes(candidate);
+      if (!/^https?:\/\//i.test(decoded)) return;
+      if (!rawVideoCandidates.includes(decoded)) {
+        rawVideoCandidates.push(decoded);
+      }
+    };
+
+    // 1. Try public web_profile_info endpoint when we have a profile username
+    if (username) {
+      const apiRes = await fetchSafeInstagramText(
+        `https://www.instagram.com/api/v1/users/web_profile_info/?username=${encodeURIComponent(
+          username
+        )}`,
+        {
+          ...browserHeaders,
+          Accept: 'application/json',
+          'x-ig-app-id': '936619743392459',
+          Referer: `https://www.instagram.com/${encodeURIComponent(username)}/`,
+        }
+      );
+
+      if (apiRes && apiRes.status >= 200 && apiRes.status < 300 && apiRes.text.startsWith('{')) {
+        try {
+          const payload = JSON.parse(apiRes.text) as {
+            data?: {
+              user?: {
+                profile_pic_url_hd?: string;
+                profile_pic_url?: string;
+                edge_owner_to_timeline_media?: {
+                  edges?: Array<{
+                    node?: {
+                      display_url?: string;
+                      thumbnail_src?: string;
+                      is_video?: boolean;
+                      video_url?: string;
+                      edge_sidecar_to_children?: {
+                        edges?: Array<{ node?: { display_url?: string; video_url?: string } }>;
+                      };
+                    };
+                  }>;
+                };
+              };
+            };
+          };
+          const userObj = payload.data?.user;
+          if (userObj) {
+            rawLogoCandidate =
+              userObj.profile_pic_url_hd || userObj.profile_pic_url || rawLogoCandidate;
+            const edges = userObj.edge_owner_to_timeline_media?.edges || [];
+            for (const edge of edges.slice(0, 8)) {
+              const node = edge?.node;
+              if (!node) continue;
+              pushPhoto(node.display_url || node.thumbnail_src);
+              if (node.video_url) pushVideo(node.video_url);
+              const children = node.edge_sidecar_to_children?.edges || [];
+              for (const child of children.slice(0, 3)) {
+                pushPhoto(child?.node?.display_url);
+                if (child?.node?.video_url) pushVideo(child.node.video_url);
+              }
+            }
+          }
+        } catch {
+          // Ignore non-JSON response and fall through to HTML parsing
+        }
+      }
+    }
+
+    // 2. Fetch HTML (profile or specific /p/ /reel/ link) to extract og:image / embedded JSON
+    if (!rawLogoCandidate || rawPhotoCandidates.length === 0) {
+      const htmlRes = await fetchSafeInstagramText(targetUrl, browserHeaders);
+      if (htmlRes && htmlRes.text) {
+        const html = htmlRes.text;
+
+        const profilePicMatch =
+          html.match(/"profile_pic_url_hd":"([^"]+)"/) ||
+          html.match(/"profile_pic_url":"([^"]+)"/);
+        if (profilePicMatch?.[1] && !rawLogoCandidate) {
+          rawLogoCandidate = decodeHtmlAndJsonEscapes(profilePicMatch[1]);
+        }
+
+        const metaPatterns = [
+          /<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/gi,
+          /<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/gi,
+          /<meta[^>]+name=["']twitter:image["'][^>]+content=["']([^"']+)["']/gi,
+        ];
+        for (const re of metaPatterns) {
+          for (const m of html.matchAll(re)) {
+            if (m[1]) {
+              const decoded = decodeHtmlAndJsonEscapes(m[1]);
+              if (!rawLogoCandidate && username) {
+                rawLogoCandidate = decoded;
+              }
+              pushPhoto(decoded);
+            }
+          }
+        }
+
+        for (const m of html.matchAll(/"display_url":"([^"]+)"/g)) {
+          if (m[1]) pushPhoto(m[1]);
+          if (rawPhotoCandidates.length >= 8) break;
+        }
+        for (const m of html.matchAll(/"video_url":"([^"]+)"/g)) {
+          if (m[1]) pushVideo(m[1]);
+          if (rawVideoCandidates.length >= 4) break;
+        }
+      }
+    }
+
+    // Download & inline images as Data URLs so Chrome CORP (same-origin) never blocks them
+    const [resolvedLogo, resolvedPhotos] = await Promise.all([
+      rawLogoCandidate ? fetchSafeInstagramBinaryAsDataUrl(rawLogoCandidate) : Promise.resolve(null),
+      Promise.all(
+        rawPhotoCandidates.slice(0, 6).map((url) => fetchSafeInstagramBinaryAsDataUrl(url))
+      ),
+    ]);
+
+    const finalPhotos = resolvedPhotos.filter((u): u is string => Boolean(u));
+    const finalLogo = resolvedLogo || finalPhotos[0] || null;
+    const normalizedInstaUrl = username
+      ? `https://www.instagram.com/${username}/`
+      : targetUrl;
+
+    if (!finalLogo && finalPhotos.length === 0) {
+      res.json({
+        instagramUrl: normalizedInstaUrl,
+        username,
+        logoUrl: null,
+        photos: [],
+        videos: rawVideoCandidates.slice(0, 4),
+        warning:
+          'O Instagram restringiu a leitura automática desse link/perfil (conta privada ou bloqueio temporário). Você pode colar a URL direta da imagem ou enviar as fotos manualmente.',
+      });
+      return;
+    }
+
+    res.json({
+      instagramUrl: normalizedInstaUrl,
+      username,
+      logoUrl: finalLogo,
+      photos: finalPhotos,
+      videos: rawVideoCandidates.slice(0, 4),
+    });
   });
 
   // Safe OpenRouter proxy (hardcoded endpoints; key is forwarded but never persisted)

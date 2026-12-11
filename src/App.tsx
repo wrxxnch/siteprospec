@@ -337,10 +337,15 @@ function SiteProspecApp() {
     }
   }
 
-  function handleSelectTemplate(tpl: SiteTemplate) {
+  function handleSelectTemplate(
+    tpl: SiteTemplate,
+    options?: { preserveColors?: boolean }
+  ) {
     setSelectedTemplateId(tpl.id);
     setSelectedLayout(tpl.layout);
-    setColors({ ...tpl.colors });
+    if (!options?.preserveColors) {
+      setColors({ ...tpl.colors });
+    }
   }
 
   function handleChangeLayout(layout: LayoutId) {
@@ -351,6 +356,10 @@ function SiteProspecApp() {
   function handleChangeColor(key: keyof PaletteColors, value: string) {
     // Independent 3-color control: changing one color never modifies the others
     setColors((prev) => ({ ...prev, [key]: value }));
+  }
+
+  function handleSetColors(nextColors: PaletteColors) {
+    setColors({ ...nextColors });
   }
 
   function handleCreateCustomTemplate(
@@ -561,11 +570,14 @@ function SiteProspecApp() {
         {activeTab === 'create' ? (
           <CreateSiteTab
             apiConfig={apiConfig}
+            templates={allTemplates}
             selectedTemplate={selectedTemplate}
             selectedLayout={selectedLayout}
             colors={colors}
+            onSelectTemplate={handleSelectTemplate}
             onChangeLayout={handleChangeLayout}
             onChangeColor={handleChangeColor}
+            onSetColors={handleSetColors}
             onRequireApiKey={openApiModalFor}
             authSession={session}
             onPreviewPublished={(prospect, event) => {

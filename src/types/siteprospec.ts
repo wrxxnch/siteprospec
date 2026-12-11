@@ -69,6 +69,7 @@ export interface MapsPlaceData {
   reviewsCount?: number;
   hours?: string;
   photos: string[];
+  videos?: string[];
   suggestedFaviconLogo?: string;
   reviews: MapsReviewItem[];
   photoFetchError?: string;
@@ -110,6 +111,7 @@ export interface GeneratedSiteProposal {
   colors: PaletteColors;
   logo: LogoConfig;
   gallery: string[];
+  videos?: string[];
   mode: CreationMode;
   firebaseSnippet: string;
   templateId: string;

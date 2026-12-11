@@ -41,6 +41,8 @@ O app lê o registro de local da resposta SearchApi.io e aceita o nome em `title
 | `$pais` ou `$country` | `country` | `United States` |
 | `$foto1` a `$foto12` | Fotos em ordem; `thumbnail` é a primeira quando disponível | URL de cada foto |
 | `$fotos` | Macro da galeria | Gera tags `<img>` para as fotos disponíveis |
+| `$video1` a `$video6` | Vídeos adicionados ao site | URL incorporável de cada vídeo |
+| `$videos` | Macro de vídeos | Gera players `<video>` ou `<iframe>` para YouTube/Vimeo/MP4 |
 
 Os aliases em inglês (`$rating`, `$reviews`, `$open_state`, `$country` e `$type`) facilitam pedir a uma IA um novo HTML usando os nomes do JSON. Tokens sem valor são substituídos por texto vazio. Para Instagram, informe um `@usuário` ou uma URL de perfil; o renderizador transforma o usuário em endereço `instagram.com`.
 

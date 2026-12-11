@@ -1,6 +1,7 @@
 import type { GeneratedSiteProposal } from '../types/siteprospec.js';
 import { getBrandInitials } from '../utils/format.js';
 import { renderCustomHtmlTemplate } from './customHtmlTemplate.js';
+import { renderVideoHtmlBlock, sanitizeVideoUrls } from './videoEmbed.js';
 
 function escapeHtml(value: string): string {
   return value
@@ -72,6 +73,7 @@ export function buildStandaloneHtml(proposal: GeneratedSiteProposal): string {
     .map((u) => safeImageUrl(u))
     .filter(Boolean)
     .slice(0, 12);
+  const safeVideos = sanitizeVideoUrls(proposal.videos || [], 6);
 
   if (proposal.htmlTemplate?.trim()) {
     return renderCustomHtmlTemplate(proposal.htmlTemplate, {
@@ -86,6 +88,7 @@ export function buildStandaloneHtml(proposal: GeneratedSiteProposal): string {
       website: proposal.place.website,
       country: proposal.place.country,
       photos: safeGallery,
+      videos: safeVideos,
     });
   }
 
@@ -179,6 +182,34 @@ export function buildStandaloneHtml(proposal: GeneratedSiteProposal): string {
           ? `<div id="carousel-dots" class="flex items-center justify-center gap-2 pt-1"></div>`
           : ''
       }
+    </section>`
+      : '';
+
+  const videosHtml =
+    safeVideos.length > 0
+      ? `
+    <section id="videos" class="px-6 py-12 max-w-5xl mx-auto space-y-4">
+      <div class="flex items-center justify-between">
+        <h2 class="text-xl font-bold" style="color:${escapeHtml(
+          colors.secondary
+        )}">Vídeos</h2>
+        <span class="font-mono text-xs text-slate-500">${safeVideos.length} vídeo${
+          safeVideos.length > 1 ? 's' : ''
+        }</span>
+      </div>
+      <div class="grid grid-cols-1 ${
+        safeVideos.length > 1 ? 'md:grid-cols-2' : ''
+      } gap-4">
+        ${safeVideos
+          .map((videoUrl, index) =>
+            renderVideoHtmlBlock(
+              videoUrl,
+              `${place.name} - vídeo ${index + 1}`
+            )
+          )
+          .filter(Boolean)
+          .join('\n')}
+      </div>
     </section>`
       : '';
 
@@ -307,6 +338,7 @@ export function buildStandaloneHtml(proposal: GeneratedSiteProposal): string {
       <nav class="hidden md:flex items-center gap-6 text-xs font-medium text-slate-600">
         <a href="#recursos" class="hover:text-slate-900">Diferenciais</a>
         ${gallery.length > 0 ? '<a href="#galeria" class="hover:text-slate-900">Galeria</a>' : ''}
+        ${safeVideos.length > 0 ? '<a href="#videos" class="hover:text-slate-900">Vídeos</a>' : ''}
         <a href="#sobre" class="hover:text-slate-900">Sobre</a>
         <a href="#contato" class="hover:text-slate-900">Contato</a>
       </nav>
@@ -363,6 +395,7 @@ export function buildStandaloneHtml(proposal: GeneratedSiteProposal): string {
   </section>
 
   ${galleryHtml}
+  ${videosHtml}
   ${reviewsHtml}
 
   <section class="px-6 py-12 max-w-5xl mx-auto grid grid-cols-1 md:grid-cols-12 gap-6">

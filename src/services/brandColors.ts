@@ -178,7 +178,8 @@ async function sampleImagePalette(imageUrl: string): Promise<BrandColorExtractio
 }
 
 export async function extractBrandColorsForPlace(
-  place: MapsPlaceData
+  place: MapsPlaceData,
+  extraImageUrls: string[] = []
 ): Promise<BrandColorExtractionResult | null> {
   if (place.website?.trim()) {
     try {
@@ -211,9 +212,10 @@ export async function extractBrandColorsForPlace(
   }
 
   const imageCandidates = [
+    ...extraImageUrls,
     place.suggestedFaviconLogo,
-    ...(place.photos || []).slice(0, 2),
-  ].filter((u): u is string => Boolean(u));
+    ...(place.photos || []).slice(0, 4),
+  ].filter((u, idx, arr): u is string => Boolean(u) && arr.indexOf(u) === idx);
 
   for (const candidate of imageCandidates) {
     const sampled = await sampleImagePalette(candidate);

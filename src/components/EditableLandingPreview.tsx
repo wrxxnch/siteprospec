@@ -20,6 +20,7 @@ import {
   Users,
   Zap,
 } from 'lucide-react';
+import { parseSafeVideoSource } from '../services/videoEmbed';
 import type {
   LandingPageContent,
   LayoutId,
@@ -36,6 +37,7 @@ interface EditableLandingPreviewProps {
   colors: PaletteColors;
   logo: LogoConfig;
   gallery: string[];
+  videos?: string[];
   onContentChange: (next: LandingPageContent) => void;
 }
 
@@ -80,6 +82,7 @@ export function EditableLandingPreview({
   colors,
   logo,
   gallery,
+  videos = [],
   onContentChange,
 }: EditableLandingPreviewProps) {
   const [slideIndex, setSlideIndex] = useState(0);
@@ -91,6 +94,10 @@ export function EditableLandingPreview({
       setSlideIndex(gallery.length - 1);
     }
   }, [gallery.length, slideIndex]);
+
+  const parsedVideos = videos
+    .map((raw) => parseSafeVideoSource(raw))
+    .filter((v): v is NonNullable<typeof v> => Boolean(v));
 
   const isGlass = layout === 'glassmorfismo';
   const isBento = layout === 'bento';
@@ -201,6 +208,11 @@ export function EditableLandingPreview({
           {gallery.length > 0 && (
             <a href="#preview-galeria" className="hover:text-slate-900">
               Galeria
+            </a>
+          )}
+          {parsedVideos.length > 0 && (
+            <a href="#preview-videos" className="hover:text-slate-900">
+              Vídeos
             </a>
           )}
           <a href="#preview-sobre" className="hover:text-slate-900">
@@ -450,6 +462,59 @@ export function EditableLandingPreview({
               ))}
             </div>
           )}
+        </section>
+      )}
+
+      {/* Videos Section */}
+      {parsedVideos.length > 0 && (
+        <section id="preview-videos" className="px-6 py-12 max-w-5xl mx-auto space-y-4">
+          <div className="flex items-center justify-between">
+            <h2
+              className="font-display text-xl font-bold"
+              style={{ color: colors.secondary }}
+            >
+              Vídeos
+            </h2>
+            <span className="font-mono text-xs text-slate-500 tabular-nums">
+              {parsedVideos.length} vídeo{parsedVideos.length > 1 ? 's' : ''}
+            </span>
+          </div>
+
+          <div
+            className={`grid grid-cols-1 ${
+              parsedVideos.length > 1 ? 'md:grid-cols-2' : ''
+            } gap-4`}
+          >
+            {parsedVideos.map((v, idx) => (
+              <div
+                key={`${idx}-${v.src.slice(0, 24)}`}
+                style={surfaceStyle}
+                className="rounded-xl overflow-hidden border border-slate-200 bg-slate-900"
+              >
+                {v.kind === 'iframe' ? (
+                  <div className="aspect-video w-full">
+                    <iframe
+                      src={v.src}
+                      title={`${place.name} - vídeo ${idx + 1}`}
+                      className="w-full h-full border-0"
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                      allowFullScreen
+                      loading="lazy"
+                      referrerPolicy="strict-origin-when-cross-origin"
+                    />
+                  </div>
+                ) : (
+                  <video
+                    src={v.src}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    className="w-full max-h-[380px] object-cover"
+                  />
+                )}
+              </div>
+            ))}
+          </div>
         </section>
       )}
 
